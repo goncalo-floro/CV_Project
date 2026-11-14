@@ -31,7 +31,7 @@ CV_Project/
 ├── presentations/  # Apresentação do projeto
 ├── files/          # Exemplos de entrada
 ├── src/
-│   ├── main.py     # Entrada e ciclo principal da aplicação
+│   ├── main.py     # Ponto de entrada da aplicação
 │   ├── room_input/
 │   │   ├── dxf.py        # Carregamento e conversão DXF
 │   │   ├── dxf_format.py # Leitura de secções e entidades DXF
@@ -40,7 +40,12 @@ CV_Project/
 │   │   └── errors.py     # Erros de importação
 │   ├── scene/      # Modelo e geometria da divisão
 │   ├── rendering/  # Renderização e iluminação
-│   └── ui/         # Interface
+│   └── ui/
+│       ├── application.py # Ciclo e eventos da aplicação
+│       ├── camera.py      # Órbita, zoom e projeção 3D
+│       ├── file_dialog.py # Seletor de ficheiros
+│       ├── main_window.py # Janela e controlos
+│       └── room_view.py   # Desenho da sala
 ├── requirements.txt
 └── README.md
 ```

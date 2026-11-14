@@ -29,12 +29,27 @@ python3 src/main.py
 ```text
 CV_Project/
 ├── presentations/  # Apresentação do projeto
+├── files/          # Exemplos de entrada
 ├── src/
 │   ├── main.py     # Entrada e ciclo principal da aplicação
-│   ├── room_input/ # Entrada de divisões (DXF e JSON)
+│   ├── room_input/
+│   │   ├── dxf.py        # Carregamento e conversão DXF
+│   │   ├── dxf_format.py # Leitura de secções e entidades DXF
+│   │   ├── geometry.py   # Ordenação e validação das paredes
+│   │   ├── models.py     # Wall e RoomPlan
+│   │   └── errors.py     # Erros de importação
 │   ├── scene/      # Modelo e geometria da divisão
 │   ├── rendering/  # Renderização e iluminação
 │   └── ui/         # Interface
 ├── requirements.txt
 └── README.md
+```
+
+## Room input
+
+```python
+from src.room_input import load_dxf
+
+room = load_dxf("files/sala_simples.dxf")
+print(room.area_m2, room.bounds)
 ```

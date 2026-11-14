@@ -80,7 +80,7 @@ class MainWindow:
             screen.blit(message, message.get_rect(center=panel.center))
 
         controls = (
-            "Botão do meio: orbitar   |   Shift + botão do meio/botão direito: mover"
+            "Botão esquerdo: mover a vista   |   Botão direito: orbitar"
             "   |   Roda: zoom   |   R: repor vista"
         )
         screen.blit(

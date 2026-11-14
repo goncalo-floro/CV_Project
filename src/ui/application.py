@@ -94,36 +94,33 @@ def run() -> None:
                     if button_rects[1].collidepoint(event.pos):
                         running = False
                         break
-                    if not button_rects[0].collidepoint(event.pos):
-                        continue
-                    try:
-                        selected_path = choose_dxf_file()
-                    except FileDialogError as error:
-                        error_message = str(error)
-                        continue
+                    if button_rects[0].collidepoint(event.pos):
+                        try:
+                            selected_path = choose_dxf_file()
+                        except FileDialogError as error:
+                            error_message = str(error)
+                            continue
 
-                    if selected_path is None:
-                        continue
-                    try:
-                        selected_room = load_dxf(selected_path)
-                    except (OSError, UnicodeError, RoomInputError) as error:
-                        error_message = "Não foi possível carregar {}: {}".format(
-                            selected_path.name, error
-                        )
+                        if selected_path is None:
+                            continue
+                        try:
+                            selected_room = load_dxf(selected_path)
+                        except (OSError, UnicodeError, RoomInputError) as error:
+                            error_message = "Não foi possível carregar {}: {}".format(
+                                selected_path.name, error
+                            )
+                        else:
+                            room = selected_room
+                            current_path = selected_path
+                            error_message = None
+                            camera.reset()
                     else:
-                        room = selected_room
-                        current_path = selected_path
-                        error_message = None
-                        camera.reset()
-                elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 2:
-                    drag_mode = (
-                        "pan" if event.mod & pygame.KMOD_SHIFT else "orbit"
-                    )
+                        drag_mode = "pan"
                 elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 3:
-                    drag_mode = "pan"
+                    drag_mode = "orbit"
                 elif (
                     event.type == pygame.MOUSEBUTTONUP
-                    and event.button in (2, 3)
+                    and event.button in (1, 3)
                 ):
                     drag_mode = None
                 elif event.type == pygame.MOUSEMOTION and drag_mode:

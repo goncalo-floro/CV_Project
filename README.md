@@ -55,6 +55,23 @@ CV_Project/
 ```python
 from src.room_input import load_dxf
 
-room = load_dxf("files/sala_simples.dxf")
-print(room.area_m2, room.bounds)
+room = load_dxf("files/sala_complexa.dxf")
+print(room.area_m2, room.bounds, room.wall_height)
+for opening in room.openings:
+    print(opening.kind, opening.wall_index, opening.start, opening.end)
 ```
+
+### Convenções do DXF
+
+Todas as entidades são `LINE`; as unidades vêm de `$INSUNITS` (mm, cm, m, ...).
+
+| Layer     | Conteúdo | Elevação (código 30) | Espessura (código 39) |
+|-----------|----------|----------------------|-----------------------|
+| `WALLS`   | Contorno fechado do chão (qualquer polígono simples, não só retângulos) | cota do chão | pé-direito (omissão: 2.70 m) |
+| `WINDOWS` | Uma linha por janela, desenhada sobre a parede | altura do peitoril | altura da janela |
+| `DOORS`   | Uma linha por porta, desenhada sobre a parede | altura da soleira | altura da porta |
+
+Linhas de portas/janelas desenhadas no chão sem espessura usam os valores
+por omissão: portas 0.00–2.10 m, janelas 0.90–2.10 m. Cada abertura tem de
+estar sobre uma única parede (tolerância de 1 cm), caber no pé-direito e não
+se sobrepor a outra abertura da mesma parede.

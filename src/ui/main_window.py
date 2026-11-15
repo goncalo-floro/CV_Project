@@ -6,7 +6,7 @@ from typing import Optional, Tuple
 import pygame
 
 from .camera import OrbitCamera
-from .room_view import DEFAULT_WALL_HEIGHT, draw_room
+from .room_view import draw_room
 
 
 if __package__ and __package__.startswith("src."):
@@ -117,9 +117,14 @@ class MainWindow:
         min_x, min_y, max_x, max_y = room.bounds
         summary = (
             "Dimensões: {:.2f} x {:.2f} m   |   Área: {:.2f} m²"
-            "   |   Paredes: {:.2f} m (pré-visualização)"
+            "   |   Pé-direito: {:.2f} m   |   Portas: {}   |   Janelas: {}"
         ).format(
-            max_x - min_x, max_y - min_y, room.area_m2, DEFAULT_WALL_HEIGHT
+            max_x - min_x,
+            max_y - min_y,
+            room.area_m2,
+            room.wall_height,
+            len(room.doors),
+            len(room.windows),
         )
         screen.blit(
             self.body_font.render(summary, True, TEXT_COLOR),

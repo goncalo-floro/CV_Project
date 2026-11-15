@@ -2,6 +2,14 @@
 
 from .dxf import load_dxf
 from .errors import RoomInputError
-from .models import RoomPlan, Wall
+from .models import DOOR, WINDOW, Opening, RoomPlan, Wall
 
-__all__ = ["RoomInputError", "RoomPlan", "Wall", "load_dxf"]
+__all__ = [
+    "DOOR",
+    "WINDOW",
+    "Opening",
+    "RoomInputError",
+    "RoomPlan",
+    "Wall",
+    "load_dxf",
+]

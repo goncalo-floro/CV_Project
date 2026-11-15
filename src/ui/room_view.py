@@ -2,24 +2,103 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, List, Tuple
+from math import ceil, cos, floor, pi, sin
+from typing import TYPE_CHECKING, List, Optional, Sequence, Tuple
 
 import pygame
 
-from .camera import OrbitCamera, Point3D, cross, dot, normalize
+from .camera import OrbitCamera, Point3D, ScreenPoint, cross, dot, normalize
 
+
+if __package__ and __package__.startswith("src."):
+    from ..room_input import DOOR
+else:
+    from room_input import DOOR
 
 if TYPE_CHECKING:
-    from src.room_input.models import RoomPlan
+    from src.room_input.models import Opening, Point, RoomPlan, Wall
 
 
-DEFAULT_WALL_HEIGHT = 2.7
 FLOOR_COLOR = (64, 83, 102)
+FLOOR_GRID_COLOR = (82, 102, 122)
+FLOOR_OUTLINE_COLOR = (238, 190, 92)
 WALL_COLOR = (124, 160, 190)
 EDGE_COLOR = (25, 32, 42)
+DOOR_COLOR = (166, 112, 70)
+DOOR_SWING_COLOR = (196, 160, 118)
+WINDOW_FRAME_COLOR = (228, 234, 242)
+GLASS_COLOR = (150, 205, 240)
+GLASS_ALPHA = 85
+
+GRID_SPACING = 1.0
+# Walls are split into narrow vertical strips so that the painter's
+# algorithm (sorting faces by depth) stays correct in concave rooms.
+_STRIP_WIDTH = 0.5
+_DOOR_SWING_STEPS = 12
+_OUTLINE_INSET = 0.03
+_TOLERANCE = 1e-6
 _LIGHT_DIRECTION = normalize((-0.45, -0.55, 0.7))
 _Color = Tuple[int, int, int]
-_Face = Tuple[List[Point3D], _Color]
+_Edge = Tuple[int, int]
+
+
+class _Scene:
+    """World-space points shared by every face, projected in one call."""
+
+    def __init__(self) -> None:
+        self.points: List[Point3D] = []
+
+    def add(self, point: Point3D) -> int:
+        self.points.append(point)
+        return len(self.points) - 1
+
+
+class _Panel:
+    """A planar quad sorted by depth and drawn with the painter's algorithm."""
+
+    def __init__(
+        self,
+        corners: Sequence[int],
+        color: _Color,
+        edges: Sequence[_Edge] = (),
+        edge_color: _Color = EDGE_COLOR,
+        edge_width: int = 2,
+        alpha: Optional[int] = None,
+    ) -> None:
+        self.corners = list(corners)
+        self.color = color
+        self.edges = list(edges)
+        self.edge_color = edge_color
+        self.edge_width = edge_width
+        self.alpha = alpha
+
+    def depth(self, screen_points: List[ScreenPoint]) -> float:
+        return sum(screen_points[index][2] for index in self.corners) / len(
+            self.corners
+        )
+
+    def draw(
+        self,
+        screen: pygame.Surface,
+        screen_points: List[ScreenPoint],
+        world_points: List[Point3D],
+    ) -> None:
+        vertices = [screen_points[index][:2] for index in self.corners]
+        if self.alpha is None:
+            color = _shade_face(
+                self.color, [world_points[index] for index in self.corners]
+            )
+            pygame.draw.polygon(screen, color, vertices)
+        else:
+            _draw_translucent(screen, self.color, self.alpha, vertices)
+        for first, second in self.edges:
+            pygame.draw.line(
+                screen,
+                self.edge_color,
+                screen_points[first][:2],
+                screen_points[second][:2],
+                self.edge_width,
+            )
 
 
 def draw_room(
@@ -27,51 +106,289 @@ def draw_room(
     room: RoomPlan,
     area: pygame.Rect,
     camera: OrbitCamera,
-    wall_height: float = DEFAULT_WALL_HEIGHT,
 ) -> None:
+    wall_height = room.wall_height
     if wall_height <= 0 or area.width <= 0 or area.height <= 0:
         return
 
-    floor = [(x, y, 0.0) for x, y in room.vertices]
-    faces: List[_Face] = [(floor, FLOOR_COLOR)]
-    for wall in room.walls:
-        start_x, start_y = wall.start
-        end_x, end_y = wall.end
-        faces.append(
+    scene = _Scene()
+    # The room's own corners come first: they alone decide the camera fit.
+    floor_ids = [scene.add((x, y, 0.0)) for x, y in room.vertices]
+    for x, y in room.vertices:
+        scene.add((x, y, wall_height))
+    fit_count = len(scene.points)
+    outline_ids = [
+        scene.add((x, y, 0.0)) for x, y in _inset_outline(room, _OUTLINE_INSET)
+    ]
+
+    floor_lines: List[Tuple[List[int], _Color, int]] = []
+    for start, end in floor_grid(room):
+        floor_lines.append(
             (
-                [
-                    (start_x, start_y, 0.0),
-                    (end_x, end_y, 0.0),
-                    (end_x, end_y, wall_height),
-                    (start_x, start_y, wall_height),
-                ],
-                WALL_COLOR,
+                [scene.add((*start, 0.0)), scene.add((*end, 0.0))],
+                FLOOR_GRID_COLOR,
+                1,
             )
         )
 
-    points = [point for face, _ in faces for point in face]
+    panels: List[_Panel] = []
+    for index, wall in enumerate(room.walls):
+        openings = room.openings_on(index)
+        panels.extend(_wall_panels(scene, wall, openings, wall_height))
+        for opening in openings:
+            if opening.kind == DOOR:
+                normal = room.interior_normal(index)
+                panels.append(_door_leaf(scene, wall, opening, normal))
+                floor_lines.append(
+                    (
+                        _door_swing(scene, wall, opening, normal),
+                        DOOR_SWING_COLOR,
+                        1,
+                    )
+                )
+            else:
+                panels.append(_window_pane(scene, wall, opening))
+
     min_x, min_y, max_x, max_y = room.bounds
     target = ((min_x + max_x) / 2, (min_y + max_y) / 2, wall_height / 2)
-    screen_points = camera.project_points(points, target, area)
+    screen_points = camera.project_points(scene.points, target, area, fit_count)
     if not screen_points:
         return
-    projected = dict(zip(points, screen_points))
 
-    draw_faces = []
-    for face, base_color in faces:
-        projected_face = [projected[point] for point in face]
-        depth = sum(point[2] for point in projected_face) / len(projected_face)
-        draw_faces.append((depth, face, projected_face, base_color))
-
-    for _, face, projected_face, base_color in sorted(
-        draw_faces, key=lambda item: item[0], reverse=True
-    ):
-        screen_vertices = [(point[0], point[1]) for point in projected_face]
-        color = _shade_face(base_color, face)
-        pygame.draw.polygon(screen, color, screen_vertices)
+    # The camera always looks from above, so the floor is behind everything.
+    floor_vertices = [screen_points[index][:2] for index in floor_ids]
+    floor_world = [scene.points[index] for index in floor_ids]
+    pygame.draw.polygon(screen, _shade_face(FLOOR_COLOR, floor_world), floor_vertices)
+    for ids, color, width in floor_lines:
         pygame.draw.lines(
-            screen, EDGE_COLOR, True, screen_vertices, width=2
+            screen, color, False, [screen_points[i][:2] for i in ids], width
         )
+    # Drawn slightly inside the floor so it never peeks out under the walls.
+    pygame.draw.lines(
+        screen,
+        FLOOR_OUTLINE_COLOR,
+        True,
+        [screen_points[index][:2] for index in outline_ids],
+        2,
+    )
+
+    for panel in sorted(
+        panels, key=lambda panel: panel.depth(screen_points), reverse=True
+    ):
+        panel.draw(screen, screen_points, scene.points)
+
+
+def floor_grid(
+    room: RoomPlan, spacing: float = GRID_SPACING
+) -> List[Tuple[Point, Point]]:
+    """Metre grid lines clipped to the floor outline (works for any simple polygon)."""
+    vertices = room.vertices
+    edges = list(zip(vertices, vertices[1:] + vertices[:1]))
+    min_x, min_y, max_x, max_y = room.bounds
+    segments: List[Tuple[Point, Point]] = []
+    for axis, low, high in ((0, min_x, max_x), (1, min_y, max_y)):
+        other = 1 - axis
+        step = floor(low / spacing) + 1
+        while step * spacing < high - _TOLERANCE:
+            value = step * spacing
+            step += 1
+            if value <= low + _TOLERANCE:
+                continue
+            crossings = []
+            for first, second in edges:
+                if (first[axis] <= value < second[axis]) or (
+                    second[axis] <= value < first[axis]
+                ):
+                    t = (value - first[axis]) / (second[axis] - first[axis])
+                    crossings.append(
+                        first[other] + t * (second[other] - first[other])
+                    )
+            crossings.sort()
+            for enter, leave in zip(crossings[0::2], crossings[1::2]):
+                if axis == 0:
+                    segments.append(((value, enter), (value, leave)))
+                else:
+                    segments.append(((enter, value), (leave, value)))
+    return segments
+
+
+def _inset_outline(room: RoomPlan, distance: float) -> List[Point]:
+    """Floor outline moved ``distance`` metres into the room (mitred corners)."""
+    count = len(room.walls)
+    normals = [room.interior_normal(index) for index in range(count)]
+    inset = []
+    for index, (x, y) in enumerate(room.vertices):
+        before, after = normals[index - 1], normals[index]
+        factor = distance / max(0.2, 1.0 + dot((*before, 0.0), (*after, 0.0)))
+        inset.append(
+            (x + (before[0] + after[0]) * factor, y + (before[1] + after[1]) * factor)
+        )
+    return inset
+
+
+def _wall_panels(
+    scene: _Scene,
+    wall: Wall,
+    openings: Sequence[Opening],
+    wall_height: float,
+) -> List[_Panel]:
+    """Split a wall into solid rectangles around its door and window holes."""
+    length = wall.length
+    cuts = sorted({0.0, length, *(o.start for o in openings), *(o.end for o in openings)})
+
+    rectangles = []
+    for left, right in zip(cuts, cuts[1:]):
+        if right - left <= _TOLERANCE:
+            continue
+        middle = (left + right) / 2
+        hole = next(
+            (o for o in openings if o.start <= middle <= o.end), None
+        )
+        if hole is None:
+            rectangles.append((left, right, 0.0, wall_height))
+            continue
+        if hole.sill > _TOLERANCE:
+            rectangles.append((left, right, 0.0, hole.sill))
+        if hole.top < wall_height - _TOLERANCE:
+            rectangles.append((left, right, hole.top, wall_height))
+
+    def point(distance: float, height: float) -> int:
+        x, y = wall.point_at(distance)
+        return scene.add((x, y, height))
+
+    panels = []
+    for left, right, bottom, top in rectangles:
+        count = max(1, ceil((right - left) / _STRIP_WIDTH - 1e-9))
+        for strip in range(count):
+            a = left + (right - left) * strip / count
+            b = left + (right - left) * (strip + 1) / count
+            corners = [point(a, bottom), point(b, bottom), point(b, top), point(a, top)]
+            edges: List[_Edge] = [
+                (corners[0], corners[1]),
+                (corners[3], corners[2]),
+            ]
+            sides = []
+            if strip == 0:
+                sides.append(a)
+            if strip == count - 1:
+                sides.append(b)
+            for side in sides:
+                for low, high in _vertical_edges(side, bottom, top, length, openings):
+                    edges.append((point(side, low), point(side, high)))
+            panels.append(_Panel(corners, WALL_COLOR, edges))
+    return panels
+
+
+def _vertical_edges(
+    distance: float,
+    bottom: float,
+    top: float,
+    length: float,
+    openings: Sequence[Opening],
+) -> List[Tuple[float, float]]:
+    """Height ranges of a strip side that are real edges (wall ends or hole sides)."""
+    if distance <= _TOLERANCE or distance >= length - _TOLERANCE:
+        return [(bottom, top)]
+    ranges = []
+    for opening in openings:
+        if (
+            abs(distance - opening.start) <= _TOLERANCE
+            or abs(distance - opening.end) <= _TOLERANCE
+        ):
+            low, high = max(bottom, opening.sill), min(top, opening.top)
+            if high - low > _TOLERANCE:
+                ranges.append((low, high))
+    return ranges
+
+
+def _door_leaf(
+    scene: _Scene, wall: Wall, opening: Opening, normal: Point
+) -> _Panel:
+    """Door leaf hinged at the opening start, open 90 degrees into the room."""
+    hinge = wall.point_at(opening.start)
+    tip = (
+        hinge[0] + normal[0] * opening.width,
+        hinge[1] + normal[1] * opening.width,
+    )
+    corners = [
+        scene.add((*hinge, opening.sill)),
+        scene.add((*tip, opening.sill)),
+        scene.add((*tip, opening.top)),
+        scene.add((*hinge, opening.top)),
+    ]
+    edges = list(zip(corners, corners[1:] + corners[:1]))
+    return _Panel(corners, DOOR_COLOR, edges)
+
+
+def _door_swing(
+    scene: _Scene, wall: Wall, opening: Opening, normal: Point
+) -> List[int]:
+    """Quarter-circle swing arc on the floor, as in architectural plans."""
+    hinge = wall.point_at(opening.start)
+    direction = wall.direction
+    ids = []
+    for step in range(_DOOR_SWING_STEPS + 1):
+        angle = (pi / 2) * step / _DOOR_SWING_STEPS
+        ids.append(
+            scene.add(
+                (
+                    hinge[0]
+                    + opening.width
+                    * (cos(angle) * direction[0] + sin(angle) * normal[0]),
+                    hinge[1]
+                    + opening.width
+                    * (cos(angle) * direction[1] + sin(angle) * normal[1]),
+                    opening.sill,
+                )
+            )
+        )
+    return ids
+
+
+def _window_pane(scene: _Scene, wall: Wall, opening: Opening) -> _Panel:
+    """Translucent glass with a frame and, for wide windows, a mullion."""
+
+    def point(distance: float, height: float) -> int:
+        x, y = wall.point_at(distance)
+        return scene.add((x, y, height))
+
+    corners = [
+        point(opening.start, opening.sill),
+        point(opening.end, opening.sill),
+        point(opening.end, opening.top),
+        point(opening.start, opening.top),
+    ]
+    edges = list(zip(corners, corners[1:] + corners[:1]))
+    if opening.width >= 1.0:
+        middle = (opening.start + opening.end) / 2
+        edges.append((point(middle, opening.sill), point(middle, opening.top)))
+    return _Panel(
+        corners,
+        GLASS_COLOR,
+        edges,
+        edge_color=WINDOW_FRAME_COLOR,
+        edge_width=3,
+        alpha=GLASS_ALPHA,
+    )
+
+
+def _draw_translucent(
+    screen: pygame.Surface,
+    color: _Color,
+    alpha: int,
+    vertices: List[Tuple[int, int]],
+) -> None:
+    left = min(x for x, _ in vertices)
+    top = min(y for _, y in vertices)
+    width = max(x for x, _ in vertices) - left + 1
+    height = max(y for _, y in vertices) - top + 1
+    if width <= 1 or height <= 1:
+        return
+    overlay = pygame.Surface((width, height), pygame.SRCALPHA)
+    pygame.draw.polygon(
+        overlay, (*color, alpha), [(x - left, y - top) for x, y in vertices]
+    )
+    screen.blit(overlay, (left, top))
 
 
 def _shade_face(color: _Color, points: List[Point3D]) -> _Color:

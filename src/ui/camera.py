@@ -1,7 +1,7 @@
 """Orbit camera controls and orthographic 3D projection."""
 
 from math import cos, pi, radians, sin, sqrt
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 import pygame
 
@@ -35,10 +35,22 @@ class OrbitCamera:
         self.zoom = min(4.0, max(0.35, self.zoom * 1.12**steps))
 
     def project_points(
-        self, points: List[Point3D], target: Point3D, area: pygame.Rect
+        self,
+        points: List[Point3D],
+        target: Point3D,
+        area: pygame.Rect,
+        fit_count: Optional[int] = None,
     ) -> List[ScreenPoint]:
+        """Project points to the screen.
+
+        The view is scaled so that the first ``fit_count`` points (all of
+        them by default) fill ``area``; the remaining points use that scale.
+        """
         margin = 36
         if area.width <= 2 * margin or area.height <= 2 * margin or not points:
+            return []
+        fit_points = points if fit_count is None else points[:fit_count]
+        if not fit_points:
             return []
 
         right, up, forward = self._basis()
@@ -57,10 +69,11 @@ class OrbitCamera:
                 )
             )
 
-        min_x = min(point[0] for point in projected)
-        max_x = max(point[0] for point in projected)
-        min_y = min(point[1] for point in projected)
-        max_y = max(point[1] for point in projected)
+        fitted = projected[: len(fit_points)]
+        min_x = min(point[0] for point in fitted)
+        max_x = max(point[0] for point in fitted)
+        min_y = min(point[1] for point in fitted)
+        max_y = max(point[1] for point in fitted)
         width = max_x - min_x
         height = max_y - min_y
         if width <= 0 or height <= 0:

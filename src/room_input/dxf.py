@@ -1,13 +1,35 @@
-"""Read DXF room walls and assemble a room plan."""
+"""Read DXF room walls, doors and windows and assemble a room plan.
+
+Drawing conventions (all entities are ``LINE``):
+
+* ``WALLS`` layer: the closed floor outline. An optional thickness
+  (group code 39) gives the wall height; otherwise 2.70 m is used.
+* ``WINDOWS`` / ``DOORS`` layers: one line per opening, drawn on top of the
+  wall that holds it. The line elevation (group code 30) is the sill height
+  above the floor and its thickness (group code 39) is the opening height,
+  so the opening looks right when the drawing is viewed in 3D in CAD.
+  Lines drawn flat on the floor without a thickness use the defaults:
+  doors 0.00-2.10 m, windows 0.90-2.10 m.
+"""
 
 from math import isfinite
 from pathlib import Path
-from typing import Dict, Optional, Union
+from typing import Dict, List, NamedTuple, Optional, Union
 
-from .dxf_format import DxfEntity, parse_dxf
+from .dxf_format import parse_dxf
 from .errors import RoomInputError
-from .geometry import build_room_plan
-from .models import RoomPlan, Wall
+from .geometry import OpeningDraft, build_room_plan
+from .models import (
+    DEFAULT_DOOR_HEIGHT,
+    DEFAULT_WALL_HEIGHT,
+    DEFAULT_WINDOW_HEIGHT,
+    DEFAULT_WINDOW_SILL,
+    DOOR,
+    WINDOW,
+    Point,
+    RoomPlan,
+    Wall,
+)
 
 
 _UNIT_TO_METERS = {
@@ -20,12 +42,35 @@ _UNIT_TO_METERS = {
     7: 1000.0,
 }
 _DISTANCE_TOLERANCE = 1e-6
+_WALL = "wall"
 
 
-def load_dxf(path: Union[str, Path], wall_layer: str = "WALLS") -> RoomPlan:
-    """Load a closed perimeter of LINE entities from a DXF layer."""
-    if not wall_layer.strip():
-        raise ValueError("wall_layer must not be empty")
+class _Line(NamedTuple):
+    start: Point
+    end: Point
+    elevation: float
+    thickness: Optional[float]
+
+
+def load_dxf(
+    path: Union[str, Path],
+    wall_layer: str = "WALLS",
+    window_layer: str = "WINDOWS",
+    door_layer: str = "DOORS",
+) -> RoomPlan:
+    """Load a closed perimeter of LINE entities, plus its doors and windows."""
+    roles: Dict[str, str] = {}
+    for role, layer, argument in (
+        (_WALL, wall_layer, "wall_layer"),
+        (WINDOW, window_layer, "window_layer"),
+        (DOOR, door_layer, "door_layer"),
+    ):
+        key = layer.strip().casefold()
+        if not key:
+            raise ValueError("{} must not be empty".format(argument))
+        if key in roles:
+            raise ValueError("wall, window and door layers must be different")
+        roles[key] = role
 
     source = Path(path)
     text = source.read_text(encoding="utf-8-sig")
@@ -37,51 +82,104 @@ def load_dxf(path: Union[str, Path], wall_layer: str = "WALLS") -> RoomPlan:
             "centimetres, metres, or kilometres."
         )
 
-    walls = []
-    elevation = None
+    walls: List[Wall] = []
+    wall_heights: List[float] = []
+    elevation: Optional[float] = None
+    opening_lines = []
     for entity_type, attributes in entities:
-        if attributes.get(8, "0").casefold() != wall_layer.strip().casefold():
+        layer = attributes.get(8, "0")
+        role = roles.get(layer.casefold())
+        if role is None:
             continue
         if entity_type != "LINE":
             raise RoomInputError(
                 "Unsupported DXF entity {!r} on the {!r} layer; "
-                "only LINE entities are supported.".format(entity_type, wall_layer)
+                "only LINE entities are supported.".format(entity_type, layer)
             )
 
-        start = (
-            _read_coordinate(attributes, 10),
-            _read_coordinate(attributes, 20),
-        )
-        end = (
-            _read_coordinate(attributes, 11),
-            _read_coordinate(attributes, 21),
-        )
-        z1 = _read_coordinate(attributes, 30, default=0.0) * unit_scale
-        z2 = _read_coordinate(attributes, 31, default=0.0) * unit_scale
-        if abs(z1 - z2) > _DISTANCE_TOLERANCE:
-            raise RoomInputError("Wall LINE entities must lie in the XY plane.")
-        if elevation is None:
-            elevation = z1
-        elif abs(z1 - elevation) > _DISTANCE_TOLERANCE:
-            raise RoomInputError("All wall LINE entities must share one elevation.")
+        line = _read_line(attributes, unit_scale)
+        if role == _WALL:
+            if elevation is None:
+                elevation = line.elevation
+            elif abs(line.elevation - elevation) > _DISTANCE_TOLERANCE:
+                raise RoomInputError(
+                    "All wall LINE entities must share one elevation."
+                )
+            walls.append(Wall(line.start, line.end))
+            if line.thickness is not None:
+                wall_heights.append(line.thickness)
+        else:
+            opening_lines.append((role, line))
 
-        wall = Wall(
-            (start[0] * unit_scale, start[1] * unit_scale),
-            (end[0] * unit_scale, end[1] * unit_scale),
-        )
-        if not all(
-            isfinite(coordinate)
-            for point in (wall.start, wall.end)
-            for coordinate in point
-        ):
-            raise RoomInputError("Converted wall coordinates must be finite numbers.")
-        walls.append(wall)
-
-    if not walls:
+    if not walls or elevation is None:
         raise RoomInputError(
             "No LINE entities were found on the {!r} layer.".format(wall_layer)
         )
-    return build_room_plan(walls)
+
+    wall_height = DEFAULT_WALL_HEIGHT
+    if wall_heights:
+        wall_height = wall_heights[0]
+        if any(
+            abs(height - wall_height) > _DISTANCE_TOLERANCE
+            for height in wall_heights
+        ):
+            raise RoomInputError(
+                "All walls must share one height (LINE thickness, group code 39)."
+            )
+
+    openings = [
+        _opening_draft(role, line, elevation) for role, line in opening_lines
+    ]
+    return build_room_plan(walls, openings, wall_height)
+
+
+def _read_line(attributes: Dict[int, str], unit_scale: float) -> _Line:
+    start = (
+        _read_coordinate(attributes, 10) * unit_scale,
+        _read_coordinate(attributes, 20) * unit_scale,
+    )
+    end = (
+        _read_coordinate(attributes, 11) * unit_scale,
+        _read_coordinate(attributes, 21) * unit_scale,
+    )
+    z1 = _read_coordinate(attributes, 30, default=0.0) * unit_scale
+    z2 = _read_coordinate(attributes, 31, default=0.0) * unit_scale
+    if abs(z1 - z2) > _DISTANCE_TOLERANCE:
+        raise RoomInputError("LINE entities must lie in the XY plane.")
+    if not all(isfinite(value) for value in (*start, *end, z1)):
+        raise RoomInputError("Converted coordinates must be finite numbers.")
+
+    thickness = _read_coordinate(attributes, 39, default=0.0) * unit_scale
+    if thickness < 0:
+        raise RoomInputError(
+            "LINE thickness (group code 39) must not be negative."
+        )
+    return _Line(
+        start,
+        end,
+        z1,
+        thickness if thickness > _DISTANCE_TOLERANCE else None,
+    )
+
+
+def _opening_draft(kind: str, line: _Line, floor_elevation: float) -> OpeningDraft:
+    if kind == DOOR:
+        default_sill, default_height = 0.0, DEFAULT_DOOR_HEIGHT
+    else:
+        default_sill, default_height = DEFAULT_WINDOW_SILL, DEFAULT_WINDOW_HEIGHT
+
+    relative_elevation = line.elevation - floor_elevation
+    explicit = (
+        line.thickness is not None
+        or abs(relative_elevation) > _DISTANCE_TOLERANCE
+    )
+    return OpeningDraft(
+        kind=kind,
+        start=line.start,
+        end=line.end,
+        sill=relative_elevation if explicit else default_sill,
+        height=line.thickness if line.thickness is not None else default_height,
+    )
 
 
 def _read_coordinate(
@@ -98,7 +196,7 @@ def _read_coordinate(
         coordinate = float(value)
     except ValueError as error:
         raise RoomInputError(
-            "DXF coordinate group code {} is not a number.".format(code)
+            "DXF group code {} is not a number.".format(code)
         ) from error
     if not isfinite(coordinate):
         raise RoomInputError("DXF coordinates must be finite numbers.")

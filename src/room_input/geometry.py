@@ -40,15 +40,34 @@ def build_room_plan(
     openings: Sequence[OpeningDraft] = (),
     wall_height: float = DEFAULT_WALL_HEIGHT,
     wall_thickness: float = DEFAULT_WALL_THICKNESS,
+    warnings: Sequence[str] = (),
 ) -> RoomPlan:
-    if not walls:
-        raise RoomInputError("No walls were found in the drawing.")
+    """Validate the outline and place the openings on it.
+
+    Problems that leave no usable room (no closed outline, invalid height)
+    raise :class:`RoomInputError`. Problems with single elements (an opening
+    off the walls, overlapping openings, ...) only drop that element and are
+    reported in ``RoomPlan.warnings``, after the ``warnings`` passed in.
+    """
+    collected = list(warnings)
     if not isfinite(wall_height) or wall_height <= _DISTANCE_TOLERANCE:
         raise RoomInputError("The wall height must be a positive number.")
     if not isfinite(wall_thickness) or wall_thickness < 0:
         raise RoomInputError("The wall thickness must not be negative.")
 
-    ordered_walls = _order_walls(walls)
+    usable_walls = [
+        wall for wall in walls if not _points_equal(wall.start, wall.end)
+    ]
+    if len(usable_walls) < len(walls):
+        collected.append(
+            "{} zero-length wall segment(s) were ignored.".format(
+                len(walls) - len(usable_walls)
+            )
+        )
+    if not usable_walls:
+        raise RoomInputError("No walls were found in the drawing.")
+
+    ordered_walls = _order_walls(usable_walls)
     _check_simple_outline(ordered_walls)
     outline = RoomPlan(
         tuple(ordered_walls),
@@ -58,20 +77,25 @@ def build_room_plan(
     if not isfinite(outline.area_m2) or outline.area_m2 <= _DISTANCE_TOLERANCE**2:
         raise RoomInputError("The wall outline must enclose a non-zero area.")
 
-    placed = [
-        _place_opening(draft, ordered_walls, wall_height) for draft in openings
-    ]
-    _check_overlaps(placed)
-    _check_exterior_fit(outline, placed)
+    placed = []
+    for draft in openings:
+        try:
+            placed.append(_place_opening(draft, ordered_walls, wall_height))
+        except RoomInputError as problem:
+            collected.append("{} It was ignored.".format(problem))
+    placed = _drop_overlaps(placed, collected)
+    placed = _drop_corner_clashes(outline, placed, collected)
     placed.sort(key=lambda opening: (opening.wall_index, opening.start))
-    return RoomPlan(tuple(ordered_walls), tuple(placed), wall_height, wall_thickness)
+    return RoomPlan(
+        tuple(ordered_walls),
+        tuple(placed),
+        wall_height,
+        wall_thickness,
+        tuple(collected),
+    )
 
 
 def _order_walls(walls: List[Wall]) -> List[Wall]:
-    for wall in walls:
-        if _points_equal(wall.start, wall.end):
-            raise RoomInputError("A wall segment cannot have zero length.")
-
     ordered = [walls[0]]
     used = {0}
     start = walls[0].start
@@ -88,9 +112,14 @@ def _order_walls(walls: List[Wall]) -> List[Wall]:
                 matches.append((index, Wall(current, wall.start)))
 
         if not matches:
-            raise RoomInputError("The wall segments do not form a closed outline.")
+            raise RoomInputError(
+                "The wall segments do not form a closed outline "
+                "(open end at ({:.2f}, {:.2f}) m).".format(*current)
+            )
         if len(matches) > 1:
-            raise RoomInputError("The wall segments branch at a shared endpoint.")
+            raise RoomInputError(
+                "The wall segments branch at ({:.2f}, {:.2f}) m.".format(*current)
+            )
 
         index, next_wall = matches[0]
         used.add(index)
@@ -130,12 +159,12 @@ def _check_simple_outline(walls: List[Wall]) -> None:
 def _place_opening(
     draft: OpeningDraft, walls: List[Wall], wall_height: float
 ) -> Opening:
-    label = "Door" if draft.kind == DOOR else "Window"
+    label = _label(draft.kind)
     where = "from ({:.2f}, {:.2f}) to ({:.2f}, {:.2f}) m".format(
         draft.start[0], draft.start[1], draft.end[0], draft.end[1]
     )
     if not isfinite(draft.height) or draft.height <= _DISTANCE_TOLERANCE:
-        raise RoomInputError("{} {} must have a positive height.".format(label, where))
+        raise RoomInputError("{} {} has no height.".format(label, where))
     if not isfinite(draft.sill) or draft.sill < -_OPENING_TOLERANCE:
         raise RoomInputError("{} {} starts below the floor.".format(label, where))
     if draft.sill + draft.height > wall_height + _OPENING_TOLERANCE:
@@ -168,39 +197,56 @@ def _place_opening(
     )
 
 
-def _check_overlaps(openings: List[Opening]) -> None:
-    by_wall: Dict[int, List[Opening]] = {}
-    for opening in openings:
-        by_wall.setdefault(opening.wall_index, []).append(opening)
-    for wall_index, wall_openings in by_wall.items():
-        wall_openings.sort(key=lambda opening: opening.start)
-        for previous, current in zip(wall_openings, wall_openings[1:]):
-            if current.start < previous.end - _OPENING_TOLERANCE:
-                raise RoomInputError(
-                    "Openings overlap on wall {} ({:.2f} m to {:.2f} m).".format(
-                        wall_index + 1, current.start, previous.end
-                    )
+def _drop_overlaps(openings: List[Opening], warnings: List[str]) -> List[Opening]:
+    """Keep the first of overlapping openings on a wall, drop the others."""
+    kept: List[Opening] = []
+    last_end: Dict[int, float] = {}
+    for opening in sorted(openings, key=lambda o: (o.wall_index, o.start)):
+        previous_end = last_end.get(opening.wall_index)
+        if previous_end is not None and opening.start < previous_end - _OPENING_TOLERANCE:
+            warnings.append(
+                "{} on wall {} ({:.2f} m to {:.2f} m) overlaps another opening. "
+                "It was ignored.".format(
+                    _label(opening.kind),
+                    opening.wall_index + 1,
+                    opening.start,
+                    opening.end,
                 )
+            )
+            continue
+        kept.append(opening)
+        last_end[opening.wall_index] = opening.end
+    return kept
 
 
-def _check_exterior_fit(outline: RoomPlan, openings: List[Opening]) -> None:
+def _drop_corner_clashes(
+    outline: RoomPlan, openings: List[Opening], warnings: List[str]
+) -> List[Opening]:
     """At concave corners the exterior face is shorter than the wall."""
+    kept = []
     for opening in openings:
         first, last = outline.outer_range(opening.wall_index)
         if (
             opening.start < first - _OPENING_TOLERANCE
             or opening.end > last + _OPENING_TOLERANCE
         ):
-            raise RoomInputError(
+            warnings.append(
                 "{} on wall {} ({:.2f} m to {:.2f} m) runs into the corner "
-                "of a {:.2f} m thick wall.".format(
-                    "Door" if opening.kind == DOOR else "Window",
+                "of a {:.2f} m thick wall. It was ignored.".format(
+                    _label(opening.kind),
                     opening.wall_index + 1,
                     opening.start,
                     opening.end,
                     outline.wall_thickness,
                 )
             )
+            continue
+        kept.append(opening)
+    return kept
+
+
+def _label(kind: str) -> str:
+    return "Door" if kind == DOOR else "Window"
 
 
 def _distance_along(wall: Wall, point: Point) -> Optional[float]:

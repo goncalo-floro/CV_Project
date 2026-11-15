@@ -1,7 +1,7 @@
 """Main Pygame window layout and rendering."""
 
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 import pygame
 
@@ -24,6 +24,8 @@ BUTTON_HOVER_COLOR = (75, 136, 238)
 EXIT_COLOR = (150, 57, 62)
 EXIT_HOVER_COLOR = (185, 71, 77)
 ERROR_COLOR = (120, 45, 50)
+WARNING_COLOR = (112, 84, 28)
+MAX_WARNINGS_SHOWN = 4
 
 
 class MainWindow:
@@ -32,6 +34,8 @@ class MainWindow:
         self.body_font = pygame.font.Font(None, 24)
         self.small_font = pygame.font.Font(None, 19)
         self.error_font = pygame.font.Font(None, 21)
+        # Clickable area of the warnings box, or None when it is not shown.
+        self.warning_rect: Optional[pygame.Rect] = None
 
     def button_rects(self, screen_width: int) -> Tuple[pygame.Rect, pygame.Rect]:
         exit_rect = pygame.Rect(max(16, screen_width - 104), 20, 80, 44)
@@ -46,6 +50,7 @@ class MainWindow:
         error_message: Optional[str],
         camera: OrbitCamera,
         button_rects: Tuple[pygame.Rect, pygame.Rect],
+        show_warnings: bool = True,
     ) -> None:
         screen.fill(BACKGROUND_COLOR)
         screen.blit(
@@ -87,8 +92,14 @@ class MainWindow:
             self.small_font.render(controls, True, SUBTITLE_COLOR),
             (panel.left + 20, panel.bottom - 26),
         )
+        bottom = screen.get_height() - 12
         if error_message:
-            self._draw_error(screen, error_message)
+            bottom = self._draw_box(screen, [error_message], ERROR_COLOR, bottom).top - 8
+        self.warning_rect = None
+        if room is not None and room.warnings and show_warnings:
+            self.warning_rect = self._draw_box(
+                screen, _warning_lines(room.warnings), WARNING_COLOR, bottom
+            )
 
     def _draw_button(
         self,
@@ -140,31 +151,56 @@ class MainWindow:
         )
         draw_room(screen, room, room_area, camera)
 
-    def _draw_error(self, screen: pygame.Surface, message: str) -> None:
-        max_width = max(80, screen.get_width() - 64)
-        lines = []
-        current_line = ""
-        for word in message.split():
-            candidate = "{} {}".format(current_line, word).strip()
-            if current_line and self.error_font.size(candidate)[0] > max_width:
+    def _draw_box(
+        self,
+        screen: pygame.Surface,
+        paragraphs: Sequence[str],
+        color: Tuple[int, int, int],
+        bottom: int,
+    ) -> pygame.Rect:
+        """Draw word-wrapped paragraphs in a box whose bottom edge is ``bottom``."""
+        max_width = max(80, screen.get_width() - 72)
+        lines: List[str] = []
+        for paragraph in paragraphs:
+            current_line = ""
+            for word in paragraph.split():
+                candidate = "{} {}".format(current_line, word).strip()
+                if current_line and self.error_font.size(candidate)[0] > max_width:
+                    lines.append(current_line)
+                    current_line = "  " + word if paragraph.startswith("-") else word
+                else:
+                    current_line = candidate
+            if current_line:
                 lines.append(current_line)
-                current_line = word
-            else:
-                current_line = candidate
-        if current_line:
-            lines.append(current_line)
 
         line_height = self.error_font.get_linesize()
         box_height = line_height * len(lines) + 20
         box = pygame.Rect(
-            24,
-            screen.get_height() - box_height - 12,
-            screen.get_width() - 48,
-            box_height,
+            24, bottom - box_height, screen.get_width() - 48, box_height
         )
-        pygame.draw.rect(screen, ERROR_COLOR, box, border_radius=8)
+        pygame.draw.rect(screen, color, box, border_radius=8)
         for index, line in enumerate(lines):
             rendered = self.error_font.render(line, True, TEXT_COLOR)
             screen.blit(
                 rendered, (box.left + 12, box.top + 10 + index * line_height)
             )
+        return box
+
+
+def _warning_lines(warnings: Sequence[str]) -> List[str]:
+    count = len(warnings)
+    lines = [
+        "{} aviso{} ao carregar; os elementos com problemas foram ignorados "
+        "ou corrigidos e o resto da sala foi carregado. "
+        "(Clica aqui para fechar.)".format(
+            count, "" if count == 1 else "s"
+        )
+    ]
+    lines += ["- " + warning for warning in warnings[:MAX_WARNINGS_SHOWN]]
+    if count > MAX_WARNINGS_SHOWN:
+        lines.append(
+            "... e mais {} (lista completa na consola).".format(
+                count - MAX_WARNINGS_SHOWN
+            )
+        )
+    return lines

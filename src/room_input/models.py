@@ -75,6 +75,8 @@ class RoomPlan:
     openings: Tuple[Opening, ...] = ()
     wall_height: float = DEFAULT_WALL_HEIGHT
     wall_thickness: float = DEFAULT_WALL_THICKNESS
+    # Problems found while importing; the elements involved were skipped.
+    warnings: Tuple[str, ...] = ()
 
     @property
     def vertices(self) -> Tuple[Point, ...]:

@@ -90,9 +90,13 @@ def load_dxf(
 
     unit_scale = _unit_scale(document)
 
+    # Problems with single entities are reported and the entity is skipped,
+    # so the rest of the drawing still loads.
+    warnings: List[str] = []
     walls: List[Wall] = []
     wall_heights: List[float] = []
     elevation: Optional[float] = None
+    mixed_elevations = False
     opening_segments = []
     for entity in document.modelspace():
         layer = entity.dxf.get("layer", "0")
@@ -100,12 +104,22 @@ def load_dxf(
         if role is None:
             continue
 
-        for segment in _entity_segments(entity, layer, unit_scale):
+        try:
+            segments = _entity_segments(entity, layer, unit_scale)
+        except RoomInputError as problem:
+            warnings.append(
+                "{} The entity (handle {}) was ignored.".format(
+                    problem, entity.dxf.get("handle", "?")
+                )
+            )
+            continue
+
+        for segment in segments:
             if role == _WALL:
                 if elevation is None:
                     elevation = segment.elevation
                 elif abs(segment.elevation - elevation) > _DISTANCE_TOLERANCE:
-                    raise RoomInputError("All walls must share one elevation.")
+                    mixed_elevations = True
                 walls.append(Wall(segment.start, segment.end))
                 if segment.thickness is not None:
                     wall_heights.append(segment.thickness)
@@ -114,30 +128,47 @@ def load_dxf(
 
     if not walls or elevation is None:
         raise RoomInputError(
-            "No LINE or LWPOLYLINE entities were found on the {!r} layer.".format(
-                wall_layer
-            )
+            "No usable LINE or LWPOLYLINE entities were found on the {!r} "
+            "layer.{}".format(wall_layer, _details(warnings))
+        )
+    if mixed_elevations:
+        warnings.append(
+            "The walls are drawn at different elevations; they were all "
+            "placed on the floor at the elevation of the first wall "
+            "({:.2f} m).".format(elevation)
         )
 
     wall_height = DEFAULT_WALL_HEIGHT
     if wall_heights:
-        wall_height = wall_heights[0]
-        if any(
-            abs(height - wall_height) > _DISTANCE_TOLERANCE
-            for height in wall_heights
-        ):
-            raise RoomInputError(
-                "All walls must share one height (thickness, group code 39)."
+        wall_height = max(wall_heights)
+        if min(wall_heights) < wall_height - _DISTANCE_TOLERANCE:
+            warnings.append(
+                "The walls have different heights (from {:.2f} m to {:.2f} m); "
+                "the tallest one was used for every wall.".format(
+                    min(wall_heights), wall_height
+                )
             )
 
     if wall_thickness is None:
-        wall_thickness = _read_wall_thickness(document, unit_scale)
+        wall_thickness = _read_wall_thickness(document, unit_scale, warnings)
 
     openings = [
         _opening_draft(role, segment, elevation)
         for role, segment in opening_segments
     ]
-    return build_room_plan(walls, openings, wall_height, wall_thickness)
+    try:
+        return build_room_plan(
+            walls, openings, wall_height, wall_thickness, warnings
+        )
+    except RoomInputError as error:
+        # Skipped entities are often the reason the outline does not close.
+        raise RoomInputError(str(error) + _details(warnings)) from error
+
+
+def _details(warnings: List[str]) -> str:
+    if not warnings:
+        return ""
+    return " Also: " + " ".join(warnings)
 
 
 def _unit_scale(document: "ezdxf.document.Drawing") -> float:
@@ -213,23 +244,23 @@ def _entity_segments(
 
 
 def _read_wall_thickness(
-    document: "ezdxf.document.Drawing", unit_scale: float
+    document: "ezdxf.document.Drawing", unit_scale: float, warnings: List[str]
 ) -> float:
     value = document.header.get(_THICKNESS_VARIABLE)
     if value is None:
         return DEFAULT_WALL_THICKNESS
     try:
         thickness = float(value) * unit_scale
-    except (TypeError, ValueError) as error:
-        raise RoomInputError(
-            "DXF {} (wall thickness) is not a number.".format(_THICKNESS_VARIABLE)
-        ) from error
+    except (TypeError, ValueError):
+        thickness = float("nan")
     if not isfinite(thickness) or thickness < 0:
-        raise RoomInputError(
-            "DXF {} (wall thickness) must not be negative.".format(
-                _THICKNESS_VARIABLE
+        warnings.append(
+            "DXF {} (wall thickness) is {!r}, which is not a valid thickness; "
+            "{:.2f} m was used.".format(
+                _THICKNESS_VARIABLE, value, DEFAULT_WALL_THICKNESS
             )
         )
+        return DEFAULT_WALL_THICKNESS
     # AutoCAD stores 0.0 when USERR1 was never set.
     return thickness if thickness > _DISTANCE_TOLERANCE else DEFAULT_WALL_THICKNESS
 

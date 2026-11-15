@@ -45,6 +45,12 @@ def _resize_screen(
     return pygame.display.set_mode((width, height), pygame.RESIZABLE)
 
 
+def _report_warnings(path: Path, room: RoomPlan) -> None:
+    """Print the full list of import warnings; the window shows a summary."""
+    for warning in room.warnings:
+        print("Aviso ({}): {}".format(path.name, warning))
+
+
 def run() -> None:
     pygame.init()
     try:
@@ -56,6 +62,7 @@ def run() -> None:
 
         current_path = DEFAULT_ROOM_PATH
         error_message = None
+        show_warnings = True
         try:
             room = load_dxf(current_path)
         except (OSError, UnicodeError, RoomInputError) as error:
@@ -63,6 +70,8 @@ def run() -> None:
             error_message = "Não foi possível carregar {}: {}".format(
                 current_path.name, error
             )
+        else:
+            _report_warnings(current_path, room)
 
         running = True
         drag_mode = None
@@ -91,6 +100,11 @@ def run() -> None:
                 elif event.type == pygame.KEYDOWN and event.key == pygame.K_r:
                     camera.reset()
                 elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                    if window.warning_rect and window.warning_rect.collidepoint(
+                        event.pos
+                    ):
+                        show_warnings = False
+                        continue
                     if button_rects[1].collidepoint(event.pos):
                         running = False
                         break
@@ -113,6 +127,8 @@ def run() -> None:
                             room = selected_room
                             current_path = selected_path
                             error_message = None
+                            show_warnings = True
+                            _report_warnings(current_path, room)
                             camera.reset()
                     else:
                         drag_mode = "pan"
@@ -131,7 +147,15 @@ def run() -> None:
                 elif event.type == pygame.MOUSEWHEEL:
                     camera.zoom_by(event.y)
 
-            window.draw(screen, room, current_path, error_message, camera, button_rects)
+            window.draw(
+                screen,
+                room,
+                current_path,
+                error_message,
+                camera,
+                button_rects,
+                show_warnings,
+            )
             pygame.display.flip()
             clock.tick(60)
     finally:

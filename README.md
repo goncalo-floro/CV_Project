@@ -90,3 +90,10 @@ por omissão: portas 0.00–2.10 m, janelas 0.90–2.10 m. Cada abertura tem de
 estar sobre uma única parede (tolerância de 1 cm), caber no pé-direito e não
 se sobrepor a outra abertura da mesma parede (nem entrar no canto de uma
 parede côncava, onde a face exterior é mais curta).
+
+### Erros e avisos
+
+Só impedem o carregamento os problemas que não deixam haver sala: ficheiro
+ilegível, sem unidades, ou paredes que não formam um contorno fechado e simples.
+Tudo o resto é **aviso**: o elemento com problema é ignorado (ou corrigido) e o
+resto da sala é carregado.

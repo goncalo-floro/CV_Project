@@ -12,6 +12,7 @@ DOOR = "door"
 WINDOW = "window"
 
 DEFAULT_WALL_HEIGHT = 2.7
+DEFAULT_WALL_THICKNESS = 0.2
 DEFAULT_DOOR_HEIGHT = 2.1
 DEFAULT_WINDOW_SILL = 0.9
 DEFAULT_WINDOW_HEIGHT = 1.2
@@ -67,11 +68,16 @@ class Opening:
 
 @dataclass(frozen=True)
 class RoomPlan:
-    """A closed room perimeter expressed in metres, with its openings."""
+    """A closed room perimeter expressed in metres, with its openings.
+
+    The walls are the interior faces (the floor outline); their thickness
+    grows outwards, so areas and dimensions describe the usable space.
+    """
 
     walls: Tuple[Wall, ...]
     openings: Tuple[Opening, ...] = ()
     wall_height: float = DEFAULT_WALL_HEIGHT
+    wall_thickness: float = DEFAULT_WALL_THICKNESS
 
     @property
     def vertices(self) -> Tuple[Point, ...]:
@@ -127,3 +133,39 @@ class RoomPlan:
         if self.signed_area > 0:
             return -dy, dx
         return dy, -dx
+
+    @property
+    def outer_vertices(self) -> Tuple[Point, ...]:
+        """Exterior outline: the floor outline offset by the wall thickness."""
+        count = len(self.walls)
+        normals = [self.interior_normal(index) for index in range(count)]
+        outer = []
+        for index, (x, y) in enumerate(self.vertices):
+            before, after = normals[index - 1], normals[index]
+            alignment = before[0] * after[0] + before[1] * after[1]
+            # Mitre joint; the clamp keeps very sharp corners finite.
+            factor = self.wall_thickness / max(0.2, 1.0 + alignment)
+            outer.append(
+                (
+                    x - (before[0] + after[0]) * factor,
+                    y - (before[1] + after[1]) * factor,
+                )
+            )
+        return tuple(outer)
+
+    def outer_range(self, wall_index: int) -> Tuple[float, float]:
+        """Extent of a wall's exterior face, measured along the interior wall.
+
+        Positions are distances from the interior start point; the exterior
+        face is longer than the wall at convex corners and shorter at
+        concave ones.
+        """
+        wall = self.walls[wall_index]
+        outer = self.outer_vertices
+        dx, dy = wall.direction
+        first = outer[wall_index]
+        last = outer[(wall_index + 1) % len(outer)]
+        return (
+            (first[0] - wall.start[0]) * dx + (first[1] - wall.start[1]) * dy,
+            (last[0] - wall.start[0]) * dx + (last[1] - wall.start[1]) * dy,
+        )

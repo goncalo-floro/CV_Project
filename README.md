@@ -71,7 +71,14 @@ Todas as entidades são `LINE`; as unidades vêm de `$INSUNITS` (mm, cm, m, ...)
 | `WINDOWS` | Uma linha por janela, desenhada sobre a parede | altura do peitoril | altura da janela |
 | `DOORS`   | Uma linha por porta, desenhada sobre a parede | altura da soleira | altura da porta |
 
+As linhas de `WALLS` são a **face interior** das paredes (por isso a área e as
+dimensões são as do espaço útil); a espessura cresce para fora, com cantos em
+esquadria. A espessura lê-se da variável de cabeçalho `$USERR1` (comando
+`USERR1` do AutoCAD, nas unidades do desenho); se não existir ou for 0, usa-se
+0.20 m. Também pode ser forçada com `load_dxf(..., wall_thickness=0.15)`.
+
 Linhas de portas/janelas desenhadas no chão sem espessura usam os valores
 por omissão: portas 0.00–2.10 m, janelas 0.90–2.10 m. Cada abertura tem de
 estar sobre uma única parede (tolerância de 1 cm), caber no pé-direito e não
-se sobrepor a outra abertura da mesma parede.
+se sobrepor a outra abertura da mesma parede (nem entrar no canto de uma
+parede côncava, onde a face exterior é mais curta).

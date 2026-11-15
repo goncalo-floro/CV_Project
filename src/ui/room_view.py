@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from math import ceil, cos, floor, pi, sin
-from typing import TYPE_CHECKING, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Callable, List, Optional, Sequence, Tuple
 
 import pygame
 
@@ -23,6 +23,7 @@ FLOOR_COLOR = (64, 83, 102)
 FLOOR_GRID_COLOR = (82, 102, 122)
 FLOOR_OUTLINE_COLOR = (238, 190, 92)
 WALL_COLOR = (124, 160, 190)
+WALL_TOP_COLOR = (176, 196, 214)
 EDGE_COLOR = (25, 32, 42)
 DOOR_COLOR = (166, 112, 70)
 DOOR_SWING_COLOR = (196, 160, 118)
@@ -40,6 +41,7 @@ _TOLERANCE = 1e-6
 _LIGHT_DIRECTION = normalize((-0.45, -0.55, 0.7))
 _Color = Tuple[int, int, int]
 _Edge = Tuple[int, int]
+_PointAt = Callable[[float, float], int]
 
 
 class _Scene:
@@ -64,6 +66,7 @@ class _Panel:
         edge_color: _Color = EDGE_COLOR,
         edge_width: int = 2,
         alpha: Optional[int] = None,
+        normal: Optional[Point3D] = None,
     ) -> None:
         self.corners = list(corners)
         self.color = color
@@ -71,6 +74,11 @@ class _Panel:
         self.edge_color = edge_color
         self.edge_width = edge_width
         self.alpha = alpha
+        # Outward normal of one side of a solid; None means double-sided.
+        self.normal = normal
+
+    def faces_camera(self, view_direction: Point3D) -> bool:
+        return self.normal is None or dot(self.normal, view_direction) < 0
 
     def depth(self, screen_points: List[ScreenPoint]) -> float:
         return sum(screen_points[index][2] for index in self.corners) / len(
@@ -112,11 +120,13 @@ def draw_room(
         return
 
     scene = _Scene()
-    # The room's own corners come first: they alone decide the camera fit.
-    floor_ids = [scene.add((x, y, 0.0)) for x, y in room.vertices]
-    for x, y in room.vertices:
-        scene.add((x, y, wall_height))
+    # The outside corners of the walls come first: they decide the camera fit.
+    outer_vertices = room.outer_vertices
+    for height in (0.0, wall_height):
+        for x, y in outer_vertices:
+            scene.add((x, y, height))
     fit_count = len(scene.points)
+    floor_ids = [scene.add((x, y, 0.0)) for x, y in room.vertices]
     outline_ids = [
         scene.add((x, y, 0.0)) for x, y in _inset_outline(room, _OUTLINE_INSET)
     ]
@@ -134,10 +144,10 @@ def draw_room(
     panels: List[_Panel] = []
     for index, wall in enumerate(room.walls):
         openings = room.openings_on(index)
-        panels.extend(_wall_panels(scene, wall, openings, wall_height))
+        normal = room.interior_normal(index)
+        panels.extend(_wall_solid(scene, room, index, openings))
         for opening in openings:
             if opening.kind == DOOR:
-                normal = room.interior_normal(index)
                 panels.append(_door_leaf(scene, wall, opening, normal))
                 floor_lines.append(
                     (
@@ -147,9 +157,14 @@ def draw_room(
                     )
                 )
             else:
-                panels.append(_window_pane(scene, wall, opening))
+                panels.append(
+                    _window_pane(scene, wall, opening, normal, room.wall_thickness)
+                )
 
-    min_x, min_y, max_x, max_y = room.bounds
+    min_x = min(x for x, _ in outer_vertices)
+    max_x = max(x for x, _ in outer_vertices)
+    min_y = min(y for _, y in outer_vertices)
+    max_y = max(y for _, y in outer_vertices)
     target = ((min_x + max_x) / 2, (min_y + max_y) / 2, wall_height / 2)
     screen_points = camera.project_points(scene.points, target, area, fit_count)
     if not screen_points:
@@ -172,8 +187,11 @@ def draw_room(
         2,
     )
 
+    # Back-face culling: only the sides of the walls facing the camera.
+    view_direction = camera.view_direction()
+    visible = [panel for panel in panels if panel.faces_camera(view_direction)]
     for panel in sorted(
-        panels, key=lambda panel: panel.depth(screen_points), reverse=True
+        visible, key=lambda panel: panel.depth(screen_points), reverse=True
     ):
         panel.draw(screen, screen_points, scene.points)
 
@@ -226,15 +244,117 @@ def _inset_outline(room: RoomPlan, distance: float) -> List[Point]:
     return inset
 
 
-def _wall_panels(
-    scene: _Scene,
-    wall: Wall,
-    openings: Sequence[Opening],
-    wall_height: float,
+def _wall_solid(
+    scene: _Scene, room: RoomPlan, index: int, openings: Sequence[Opening]
 ) -> List[_Panel]:
-    """Split a wall into solid rectangles around its door and window holes."""
-    length = wall.length
-    cuts = sorted({0.0, length, *(o.start for o in openings), *(o.end for o in openings)})
+    """Interior face, exterior face, top and opening reveals of one wall."""
+    wall = room.walls[index]
+    height = room.wall_height
+    thickness = room.wall_thickness
+    nx, ny = room.interior_normal(index)
+    dx, dy = wall.direction
+
+    def inner(distance: float, z: float) -> int:
+        x, y = wall.point_at(distance)
+        return scene.add((x, y, z))
+
+    def outer(distance: float, z: float) -> int:
+        x, y = wall.point_at(distance)
+        return scene.add((x - nx * thickness, y - ny * thickness, z))
+
+    panels = _face_panels(
+        inner, 0.0, wall.length, openings, height, (nx, ny, 0.0)
+    )
+    if thickness <= _TOLERANCE:
+        return panels
+
+    outer_first, outer_last = room.outer_range(index)
+    panels += _face_panels(
+        outer, outer_first, outer_last, openings, height, (-nx, -ny, 0.0)
+    )
+
+    # Top of the wall, in strips that follow the mitred corners.
+    count = max(1, ceil(wall.length / _STRIP_WIDTH - 1e-9))
+    for strip in range(count):
+        inner_a = wall.length * strip / count
+        inner_b = wall.length * (strip + 1) / count
+        outer_a = outer_first + (outer_last - outer_first) * strip / count
+        outer_b = outer_first + (outer_last - outer_first) * (strip + 1) / count
+        corners = [
+            inner(inner_a, height),
+            inner(inner_b, height),
+            outer(outer_b, height),
+            outer(outer_a, height),
+        ]
+        panels.append(
+            _Panel(
+                corners,
+                WALL_TOP_COLOR,
+                [(corners[0], corners[1]), (corners[2], corners[3])],
+                normal=(0.0, 0.0, 1.0),
+            )
+        )
+
+    # Reveals: the faces inside each hole, through the wall thickness.
+    for opening in openings:
+        sill, top = opening.sill, opening.top
+        for distance, sign in ((opening.start, 1.0), (opening.end, -1.0)):
+            corners = [
+                inner(distance, sill),
+                outer(distance, sill),
+                outer(distance, top),
+                inner(distance, top),
+            ]
+            panels.append(
+                _Panel(
+                    corners,
+                    WALL_COLOR,
+                    list(zip(corners, corners[1:] + corners[:1])),
+                    normal=(dx * sign, dy * sign, 0.0),
+                )
+            )
+        for z, up, color in (
+            (sill, 1.0, FLOOR_COLOR if sill <= _TOLERANCE else WALL_COLOR),
+            (top, -1.0, WALL_COLOR),
+        ):
+            corners = [
+                inner(opening.start, z),
+                inner(opening.end, z),
+                outer(opening.end, z),
+                outer(opening.start, z),
+            ]
+            panels.append(
+                _Panel(
+                    corners,
+                    color,
+                    list(zip(corners, corners[1:] + corners[:1])),
+                    normal=(0.0, 0.0, up),
+                )
+            )
+    return panels
+
+
+def _face_panels(
+    point: _PointAt,
+    first: float,
+    last: float,
+    openings: Sequence[Opening],
+    height: float,
+    normal: Point3D,
+) -> List[_Panel]:
+    """Split one wall face into solid strips around its door and window holes.
+
+    ``point(distance, z)`` places a point on the face; ``first`` and ``last``
+    bound the face, measured along the wall like the openings.
+    """
+    cuts = sorted(
+        {
+            first,
+            last,
+            *(o.start for o in openings if first < o.start < last),
+            *(o.end for o in openings if first < o.end < last),
+        }
+    )
 
     rectangles = []
     for left, right in zip(cuts, cuts[1:]):
@@ -245,16 +365,12 @@ def _wall_panels(
             (o for o in openings if o.start <= middle <= o.end), None
         )
         if hole is None:
-            rectangles.append((left, right, 0.0, wall_height))
+            rectangles.append((left, right, 0.0, height))
             continue
         if hole.sill > _TOLERANCE:
             rectangles.append((left, right, 0.0, hole.sill))
-        if hole.top < wall_height - _TOLERANCE:
-            rectangles.append((left, right, hole.top, wall_height))
-
-    def point(distance: float, height: float) -> int:
-        x, y = wall.point_at(distance)
-        return scene.add((x, y, height))
+        if hole.top < height - _TOLERANCE:
+            rectangles.append((left, right, hole.top, height))
 
     panels = []
     for left, right, bottom, top in rectangles:
@@ -273,9 +389,11 @@ def _wall_panels(
             if strip == count - 1:
                 sides.append(b)
             for side in sides:
-                for low, high in _vertical_edges(side, bottom, top, length, openings):
+                for low, high in _vertical_edges(
+                    side, bottom, top, first, last, openings
+                ):
                     edges.append((point(side, low), point(side, high)))
-            panels.append(_Panel(corners, WALL_COLOR, edges))
+            panels.append(_Panel(corners, WALL_COLOR, edges, normal=normal))
     return panels
 
 
@@ -283,11 +401,12 @@ def _vertical_edges(
     distance: float,
     bottom: float,
     top: float,
-    length: float,
+    first: float,
+    last: float,
     openings: Sequence[Opening],
 ) -> List[Tuple[float, float]]:
-    """Height ranges of a strip side that are real edges (wall ends or hole sides)."""
-    if distance <= _TOLERANCE or distance >= length - _TOLERANCE:
+    """Height ranges of a strip side that are real edges (face ends or hole sides)."""
+    if distance <= first + _TOLERANCE or distance >= last - _TOLERANCE:
         return [(bottom, top)]
     ranges = []
     for opening in openings:
@@ -345,12 +464,15 @@ def _door_swing(
     return ids
 
 
-def _window_pane(scene: _Scene, wall: Wall, opening: Opening) -> _Panel:
-    """Translucent glass with a frame and, for wide windows, a mullion."""
+def _window_pane(
+    scene: _Scene, wall: Wall, opening: Opening, normal: Point, thickness: float
+) -> _Panel:
+    """Translucent glass in the middle of the wall, with a frame and mullion."""
+    offset = thickness / 2
 
     def point(distance: float, height: float) -> int:
         x, y = wall.point_at(distance)
-        return scene.add((x, y, height))
+        return scene.add((x - normal[0] * offset, y - normal[1] * offset, height))
 
     corners = [
         point(opening.start, opening.sill),

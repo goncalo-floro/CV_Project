@@ -10,6 +10,10 @@ Drawing conventions (all entities are ``LINE``):
   so the opening looks right when the drawing is viewed in 3D in CAD.
   Lines drawn flat on the floor without a thickness use the defaults:
   doors 0.00-2.10 m, windows 0.90-2.10 m.
+
+The ``WALLS`` lines are the interior faces of the walls; the wall
+thickness grows outwards. It is read from the header variable ``$USERR1``
+(AutoCAD's ``USERR1`` command, in drawing units) and defaults to 0.20 m.
 """
 
 from math import isfinite
@@ -22,6 +26,7 @@ from .geometry import OpeningDraft, build_room_plan
 from .models import (
     DEFAULT_DOOR_HEIGHT,
     DEFAULT_WALL_HEIGHT,
+    DEFAULT_WALL_THICKNESS,
     DEFAULT_WINDOW_HEIGHT,
     DEFAULT_WINDOW_SILL,
     DOOR,
@@ -43,6 +48,7 @@ _UNIT_TO_METERS = {
 }
 _DISTANCE_TOLERANCE = 1e-6
 _WALL = "wall"
+_THICKNESS_VARIABLE = "$USERR1"
 
 
 class _Line(NamedTuple):
@@ -57,8 +63,12 @@ def load_dxf(
     wall_layer: str = "WALLS",
     window_layer: str = "WINDOWS",
     door_layer: str = "DOORS",
+    wall_thickness: Optional[float] = None,
 ) -> RoomPlan:
-    """Load a closed perimeter of LINE entities, plus its doors and windows."""
+    """Load a closed perimeter of LINE entities, plus its doors and windows.
+
+    ``wall_thickness`` (metres) overrides the thickness stored in the file.
+    """
     roles: Dict[str, str] = {}
     for role, layer, argument in (
         (_WALL, wall_layer, "wall_layer"),
@@ -74,7 +84,7 @@ def load_dxf(
 
     source = Path(path)
     text = source.read_text(encoding="utf-8-sig")
-    units, entities = parse_dxf(text)
+    units, variables, entities = parse_dxf(text)
     unit_scale = _UNIT_TO_METERS.get(units)
     if unit_scale is None:
         raise RoomInputError(
@@ -127,10 +137,33 @@ def load_dxf(
                 "All walls must share one height (LINE thickness, group code 39)."
             )
 
+    if wall_thickness is None:
+        wall_thickness = _read_wall_thickness(variables, unit_scale)
+
     openings = [
         _opening_draft(role, line, elevation) for role, line in opening_lines
     ]
-    return build_room_plan(walls, openings, wall_height)
+    return build_room_plan(walls, openings, wall_height, wall_thickness)
+
+
+def _read_wall_thickness(variables: Dict[str, str], unit_scale: float) -> float:
+    value = variables.get(_THICKNESS_VARIABLE)
+    if value is None:
+        return DEFAULT_WALL_THICKNESS
+    try:
+        thickness = float(value) * unit_scale
+    except ValueError as error:
+        raise RoomInputError(
+            "DXF {} (wall thickness) is not a number.".format(_THICKNESS_VARIABLE)
+        ) from error
+    if not isfinite(thickness) or thickness < 0:
+        raise RoomInputError(
+            "DXF {} (wall thickness) must not be negative.".format(
+                _THICKNESS_VARIABLE
+            )
+        )
+    # AutoCAD stores 0.0 when USERR1 was never set.
+    return thickness if thickness > _DISTANCE_TOLERANCE else DEFAULT_WALL_THICKNESS
 
 
 def _read_line(attributes: Dict[int, str], unit_scale: float) -> _Line:

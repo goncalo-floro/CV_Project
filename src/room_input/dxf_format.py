@@ -1,6 +1,6 @@
 """Low-level parsing of ASCII DXF group-code records."""
 
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from .errors import RoomInputError
 
@@ -9,11 +9,26 @@ _GroupPair = Tuple[int, str]
 DxfEntity = Tuple[str, Dict[int, str]]
 
 
-def parse_dxf(text: str) -> Tuple[int, List[DxfEntity]]:
+def parse_dxf(text: str) -> Tuple[int, Dict[str, str], List[DxfEntity]]:
+    """Return the drawing units, the header variables and the entities."""
     pairs = _parse_pairs(text)
-    units = _read_units(_get_section(pairs, "HEADER"))
+    header = _get_section(pairs, "HEADER")
+    units = _read_units(header)
+    variables = _read_variables(header)
     entities = _iter_entities(_get_section(pairs, "ENTITIES"))
-    return units, entities
+    return units, variables, entities
+
+
+def _read_variables(header: List[_GroupPair]) -> Dict[str, str]:
+    """Header variables with a single value, e.g. ``{"$USERR1": "250.0"}``."""
+    variables: Dict[str, str] = {}
+    name: Optional[str] = None
+    for code, value in header:
+        if code == 9:
+            name = value.upper()
+        elif name is not None:
+            variables.setdefault(name, value)
+    return variables
 
 
 def _parse_pairs(text: str) -> List[_GroupPair]:

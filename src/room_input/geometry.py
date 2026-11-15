@@ -7,6 +7,7 @@ from typing import Dict, List, Optional, Sequence
 from .errors import RoomInputError
 from .models import (
     DEFAULT_WALL_HEIGHT,
+    DEFAULT_WALL_THICKNESS,
     DOOR,
     Opening,
     Point,
@@ -36,15 +37,22 @@ def build_room_plan(
     walls: List[Wall],
     openings: Sequence[OpeningDraft] = (),
     wall_height: float = DEFAULT_WALL_HEIGHT,
+    wall_thickness: float = DEFAULT_WALL_THICKNESS,
 ) -> RoomPlan:
     if not walls:
         raise RoomInputError("No walls were found in the drawing.")
     if not isfinite(wall_height) or wall_height <= _DISTANCE_TOLERANCE:
         raise RoomInputError("The wall height must be a positive number.")
+    if not isfinite(wall_thickness) or wall_thickness < 0:
+        raise RoomInputError("The wall thickness must not be negative.")
 
     ordered_walls = _order_walls(walls)
     _check_simple_outline(ordered_walls)
-    outline = RoomPlan(tuple(ordered_walls), wall_height=wall_height)
+    outline = RoomPlan(
+        tuple(ordered_walls),
+        wall_height=wall_height,
+        wall_thickness=wall_thickness,
+    )
     if not isfinite(outline.area_m2) or outline.area_m2 <= _DISTANCE_TOLERANCE**2:
         raise RoomInputError("The wall outline must enclose a non-zero area.")
 
@@ -52,8 +60,9 @@ def build_room_plan(
         _place_opening(draft, ordered_walls, wall_height) for draft in openings
     ]
     _check_overlaps(placed)
+    _check_exterior_fit(outline, placed)
     placed.sort(key=lambda opening: (opening.wall_index, opening.start))
-    return RoomPlan(tuple(ordered_walls), tuple(placed), wall_height)
+    return RoomPlan(tuple(ordered_walls), tuple(placed), wall_height, wall_thickness)
 
 
 def _order_walls(walls: List[Wall]) -> List[Wall]:
@@ -170,6 +179,26 @@ def _check_overlaps(openings: List[Opening]) -> None:
                         wall_index + 1, current.start, previous.end
                     )
                 )
+
+
+def _check_exterior_fit(outline: RoomPlan, openings: List[Opening]) -> None:
+    """At concave corners the exterior face is shorter than the wall."""
+    for opening in openings:
+        first, last = outline.outer_range(opening.wall_index)
+        if (
+            opening.start < first - _OPENING_TOLERANCE
+            or opening.end > last + _OPENING_TOLERANCE
+        ):
+            raise RoomInputError(
+                "{} on wall {} ({:.2f} m to {:.2f} m) runs into the corner "
+                "of a {:.2f} m thick wall.".format(
+                    "Door" if opening.kind == DOOR else "Window",
+                    opening.wall_index + 1,
+                    opening.start,
+                    opening.end,
+                    outline.wall_thickness,
+                )
+            )
 
 
 def _distance_along(wall: Wall, point: Point) -> Optional[float]:

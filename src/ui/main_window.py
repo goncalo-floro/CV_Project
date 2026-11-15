@@ -117,12 +117,14 @@ class MainWindow:
         min_x, min_y, max_x, max_y = room.bounds
         summary = (
             "Dimensões: {:.2f} x {:.2f} m   |   Área: {:.2f} m²"
-            "   |   Pé-direito: {:.2f} m   |   Portas: {}   |   Janelas: {}"
+            "   |   Pé-direito: {:.2f} m   |   Paredes: {:.2f} m"
+            "   |   Portas: {}   |   Janelas: {}"
         ).format(
             max_x - min_x,
             max_y - min_y,
             room.area_m2,
             room.wall_height,
+            room.wall_thickness,
             len(room.doors),
             len(room.windows),
         )

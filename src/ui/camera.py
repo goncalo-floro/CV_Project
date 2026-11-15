@@ -94,6 +94,10 @@ class OrbitCamera:
             for x, y, depth in projected
         ]
 
+    def view_direction(self) -> Vector3D:
+        """Unit vector pointing from the camera into the scene."""
+        return self._basis()[2]
+
     def _basis(self) -> Tuple[Vector3D, Vector3D, Vector3D]:
         horizontal = cos(self.pitch)
         eye_direction = (

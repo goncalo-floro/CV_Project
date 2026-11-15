@@ -4,7 +4,8 @@ Simulador de interiores com medidas reais, entrada de divisões e planeamento de
 
 ## Como correr
 
-Requer Python 3 e Pygame.
+Requer Python 3. Dependências (`requirements.txt`): Pygame (janela), NumPy e
+PyGLM (matemática vetorial e matrizes) e ezdxf (leitura de DXF do AutoCAD).
 
 **Windows (PowerShell):**
 
@@ -33,16 +34,15 @@ CV_Project/
 ├── src/
 │   ├── main.py     # Ponto de entrada da aplicação
 │   ├── room_input/
-│   │   ├── dxf.py        # Carregamento e conversão DXF
-│   │   ├── dxf_format.py # Leitura de secções e entidades DXF
-│   │   ├── geometry.py   # Ordenação e validação das paredes
-│   │   ├── models.py     # Wall e RoomPlan
+│   │   ├── dxf.py        # Leitura DXF (ezdxf) e conversão para metros
+│   │   ├── geometry.py   # Ordenação e validação das paredes e aberturas
+│   │   ├── models.py     # Wall, Opening e RoomPlan
 │   │   └── errors.py     # Erros de importação
 │   ├── scene/      # Modelo e geometria da divisão
 │   ├── rendering/  # Renderização e iluminação
 │   └── ui/
 │       ├── application.py # Ciclo e eventos da aplicação
-│       ├── camera.py      # Órbita, zoom e projeção 3D
+│       ├── camera.py      # Órbita, zoom; matrizes de vista/projeção (PyGLM)
 │       ├── file_dialog.py # Seletor de ficheiros
 │       ├── main_window.py # Janela e controlos
 │       └── room_view.py   # Desenho da sala
@@ -63,13 +63,21 @@ for opening in room.openings:
 
 ### Convenções do DXF
 
-Todas as entidades são `LINE`; as unidades vêm de `$INSUNITS` (mm, cm, m, ...).
+As entidades podem ser `LINE` ou `LWPOLYLINE` (só troços retos); os outros
+layers são ignorados e os nomes dos layers não distinguem maiúsculas. As
+unidades vêm de `$INSUNITS` (mm, cm, m, polegadas, ...) e **tudo é convertido
+para metros** ao carregar.
+
+Sistema de coordenadas do programa: 1 unidade = 1 metro, X/Y no plano do chão
+(mesma origem do DXF), Z para cima e chão em z = 0. Os objetos a colocar na
+sala têm de usar a mesma escala; modelos glTF (Y para cima) precisam de uma
+rotação de +90° em torno de X.
 
 | Layer     | Conteúdo | Elevação (código 30) | Espessura (código 39) |
 |-----------|----------|----------------------|-----------------------|
-| `WALLS`   | Contorno fechado do chão (qualquer polígono simples, não só retângulos) | cota do chão | pé-direito (omissão: 2.70 m) |
-| `WINDOWS` | Uma linha por janela, desenhada sobre a parede | altura do peitoril | altura da janela |
-| `DOORS`   | Uma linha por porta, desenhada sobre a parede | altura da soleira | altura da porta |
+| `WALLS`   | Contorno fechado do chão (uma polilinha fechada ou linhas soltas; qualquer polígono simples) | cota do chão | pé-direito (omissão: 2.70 m) |
+| `WINDOWS` | Um troço por janela, desenhado sobre a parede | altura do peitoril | altura da janela |
+| `DOORS`   | Um troço por porta, desenhado sobre a parede | altura da soleira | altura da porta |
 
 As linhas de `WALLS` são a **face interior** das paredes (por isso a área e as
 dimensões são as do espaço útil); a espessura cresce para fora, com cantos em

@@ -1,8 +1,10 @@
 """Validation and ordering of room perimeter geometry and openings."""
 
 from dataclasses import dataclass
-from math import hypot, isfinite
+from math import isfinite
 from typing import Dict, List, Optional, Sequence
+
+import glm
 
 from .errors import RoomInputError
 from .models import (
@@ -68,7 +70,7 @@ def build_room_plan(
 def _order_walls(walls: List[Wall]) -> List[Wall]:
     for wall in walls:
         if _points_equal(wall.start, wall.end):
-            raise RoomInputError("A wall LINE cannot have zero length.")
+            raise RoomInputError("A wall segment cannot have zero length.")
 
     ordered = [walls[0]]
     used = {0}
@@ -86,9 +88,9 @@ def _order_walls(walls: List[Wall]) -> List[Wall]:
                 matches.append((index, Wall(current, wall.start)))
 
         if not matches:
-            raise RoomInputError("Wall LINE entities do not form a closed outline.")
+            raise RoomInputError("The wall segments do not form a closed outline.")
         if len(matches) > 1:
-            raise RoomInputError("Wall LINE entities branch at a shared endpoint.")
+            raise RoomInputError("The wall segments branch at a shared endpoint.")
 
         index, next_wall = matches[0]
         used.add(index)
@@ -97,10 +99,10 @@ def _order_walls(walls: List[Wall]) -> List[Wall]:
 
     if len(used) != len(walls):
         raise RoomInputError(
-            "Wall LINE entities contain disconnected or multiple outlines."
+            "The wall segments contain disconnected or multiple outlines."
         )
     if not _points_equal(current, start):
-        raise RoomInputError("Wall LINE entities do not form a closed outline.")
+        raise RoomInputError("The wall segments do not form a closed outline.")
 
     ordered[-1] = Wall(ordered[-1].start, start)
     return ordered
@@ -111,9 +113,9 @@ def _check_simple_outline(walls: List[Wall]) -> None:
     count = len(walls)
     for index, wall in enumerate(walls):
         following = walls[(index + 1) % count]
-        first, second = wall.direction, following.direction
-        turn = first[0] * second[1] - first[1] * second[0]
-        alignment = first[0] * second[0] + first[1] * second[1]
+        first, second = glm.dvec2(wall.direction), glm.dvec2(following.direction)
+        turn = _cross(first, second)
+        alignment = glm.dot(first, second)
         if abs(turn) <= _CROSS_TOLERANCE and alignment < 0:
             raise RoomInputError("The wall outline folds back on itself.")
 
@@ -203,11 +205,10 @@ def _check_exterior_fit(outline: RoomPlan, openings: List[Opening]) -> None:
 
 def _distance_along(wall: Wall, point: Point) -> Optional[float]:
     """Distance of ``point`` along ``wall``, or None if it is not on it."""
-    dx, dy = wall.direction
-    relative_x = point[0] - wall.start[0]
-    relative_y = point[1] - wall.start[1]
-    along = relative_x * dx + relative_y * dy
-    across = relative_x * dy - relative_y * dx
+    direction = glm.dvec2(wall.direction)
+    relative = glm.dvec2(point) - glm.dvec2(wall.start)
+    along = glm.dot(relative, direction)
+    across = _cross(direction, relative)
     length = wall.length
     if (
         abs(across) > _OPENING_TOLERANCE
@@ -235,25 +236,25 @@ def _segments_touch(first: Wall, second: Wall) -> bool:
     )
 
 
+def _cross(first: glm.dvec2, second: glm.dvec2) -> float:
+    """z component of the 3D cross product of two plane vectors."""
+    return glm.determinant(glm.dmat2(first, second))
+
+
 def _orientation(origin: Point, target: Point, point: Point) -> int:
-    value = (target[0] - origin[0]) * (point[1] - origin[1]) - (
-        target[1] - origin[1]
-    ) * (point[0] - origin[0])
+    value = _cross(
+        glm.dvec2(target) - glm.dvec2(origin), glm.dvec2(point) - glm.dvec2(origin)
+    )
     if abs(value) <= _CROSS_TOLERANCE:
         return 0
     return 1 if value > 0 else -1
 
 
 def _within_box(first: Point, second: Point, point: Point) -> bool:
-    return (
-        min(first[0], second[0]) - _DISTANCE_TOLERANCE
-        <= point[0]
-        <= max(first[0], second[0]) + _DISTANCE_TOLERANCE
-        and min(first[1], second[1]) - _DISTANCE_TOLERANCE
-        <= point[1]
-        <= max(first[1], second[1]) + _DISTANCE_TOLERANCE
-    )
+    low = glm.min(glm.dvec2(first), glm.dvec2(second)) - _DISTANCE_TOLERANCE
+    high = glm.max(glm.dvec2(first), glm.dvec2(second)) + _DISTANCE_TOLERANCE
+    return all(low[axis] <= point[axis] <= high[axis] for axis in (0, 1))
 
 
 def _points_equal(first: Point, second: Point) -> bool:
-    return hypot(first[0] - second[0], first[1] - second[1]) <= _DISTANCE_TOLERANCE
+    return glm.distance(glm.dvec2(first), glm.dvec2(second)) <= _DISTANCE_TOLERANCE

@@ -1,14 +1,21 @@
-"""Orbit camera controls and orthographic 3D projection."""
+"""Orbit camera: view matrix and orthographic projection (PyGLM + NumPy).
 
-from math import cos, pi, radians, sin, sqrt
-from typing import List, Optional, Tuple
+World coordinates are metres with Z pointing up; the floor is at z = 0.
+"""
 
+from math import pi, radians
+from typing import List, Optional, Sequence, Tuple
+
+import glm
+import numpy as np
 import pygame
 
 
 Point3D = Tuple[float, float, float]
 ScreenPoint = Tuple[int, int, float]
-Vector3D = Tuple[float, float, float]
+
+_WORLD_UP = glm.dvec3(0.0, 0.0, 1.0)
+_MARGIN = 36
 
 
 class OrbitCamera:
@@ -34,101 +41,92 @@ class OrbitCamera:
         steps = max(-8, min(8, steps))
         self.zoom = min(4.0, max(0.35, self.zoom * 1.12**steps))
 
+    def eye_direction(self) -> glm.dvec3:
+        """Unit vector pointing from the target towards the camera."""
+        horizontal = glm.cos(self.pitch)
+        return glm.dvec3(
+            horizontal * glm.sin(self.yaw),
+            -horizontal * glm.cos(self.yaw),
+            glm.sin(self.pitch),
+        )
+
+    def view_direction(self) -> glm.dvec3:
+        """Unit vector pointing from the camera into the scene."""
+        return -self.eye_direction()
+
+    def view_matrix(self, target: Point3D) -> glm.dmat4:
+        """World -> camera space. Orthographic, so the eye distance is irrelevant."""
+        center = glm.dvec3(*target)
+        return glm.lookAt(center + self.eye_direction(), center, _WORLD_UP)
+
+    def projection_matrix(
+        self, view_points: np.ndarray, area: pygame.Rect
+    ) -> Optional[glm.mat4]:
+        """Orthographic projection fitting ``view_points`` (camera space) in ``area``.
+
+        Zoom and pan (in pixels) are applied by shrinking and shifting the
+        visible window, exactly like a 2D camera over the projected plan.
+        """
+        low = view_points[:, :2].min(axis=0)
+        high = view_points[:, :2].max(axis=0)
+        size = high - low
+        if np.any(size <= 0):
+            return None
+
+        pixels_per_metre = min(
+            (area.width - 2 * _MARGIN) / size[0],
+            (area.height - 2 * _MARGIN) / size[1],
+        ) * self.zoom
+        center_x = (low[0] + high[0]) / 2 - self.pan_x / pixels_per_metre
+        center_y = (low[1] + high[1]) / 2 + self.pan_y / pixels_per_metre
+        half_width = area.width / 2 / pixels_per_metre
+        half_height = area.height / 2 / pixels_per_metre
+        return glm.ortho(
+            float(center_x - half_width),
+            float(center_x + half_width),
+            float(center_y - half_height),
+            float(center_y + half_height),
+            -1.0,
+            1.0,
+        )
+
     def project_points(
         self,
-        points: List[Point3D],
+        points: Sequence[Point3D],
         target: Point3D,
         area: pygame.Rect,
         fit_count: Optional[int] = None,
     ) -> List[ScreenPoint]:
-        """Project points to the screen.
+        """Project world points to (screen x, screen y, depth).
 
         The view is scaled so that the first ``fit_count`` points (all of
         them by default) fill ``area``; the remaining points use that scale.
+        Larger depth means farther from the camera.
         """
-        margin = 36
-        if area.width <= 2 * margin or area.height <= 2 * margin or not points:
+        if area.width <= 2 * _MARGIN or area.height <= 2 * _MARGIN or not points:
             return []
-        fit_points = points if fit_count is None else points[:fit_count]
-        if not fit_points:
-            return []
-
-        right, up, forward = self._basis()
-        projected = []
-        for point in points:
-            relative = (
-                point[0] - target[0],
-                point[1] - target[1],
-                point[2] - target[2],
-            )
-            projected.append(
-                (
-                    dot(relative, right),
-                    dot(relative, up),
-                    dot(relative, forward),
-                )
-            )
-
-        fitted = projected[: len(fit_points)]
-        min_x = min(point[0] for point in fitted)
-        max_x = max(point[0] for point in fitted)
-        min_y = min(point[1] for point in fitted)
-        max_y = max(point[1] for point in fitted)
-        width = max_x - min_x
-        height = max_y - min_y
-        if width <= 0 or height <= 0:
+        count = len(points) if fit_count is None else fit_count
+        if count <= 0:
             return []
 
-        scale = min(
-            (area.width - 2 * margin) / width,
-            (area.height - 2 * margin) / height,
-        ) * self.zoom
-        center_x = (min_x + max_x) / 2
-        center_y = (min_y + max_y) / 2
-        return [
-            (
-                round(area.centerx + self.pan_x + (x - center_x) * scale),
-                round(area.centery + self.pan_y - (y - center_y) * scale),
-                depth,
+        world = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+        homogeneous = np.hstack((world, np.ones((len(world), 1))))
+        view = np.array(self.view_matrix(target), dtype=np.float64)
+        camera_space = homogeneous @ view.T
+
+        projection = self.projection_matrix(camera_space[:count], area)
+        if projection is None:
+            return []
+        clip = camera_space @ np.array(projection, dtype=np.float64).T
+
+        # Normalised device coordinates (-1..1) -> pixels; screen y grows down.
+        screen_x = np.rint(area.centerx + clip[:, 0] * area.width / 2)
+        screen_y = np.rint(area.centery - clip[:, 1] * area.height / 2)
+        depth = -camera_space[:, 2]  # the camera looks down its -Z axis
+        return list(
+            zip(
+                screen_x.astype(int).tolist(),
+                screen_y.astype(int).tolist(),
+                depth.tolist(),
             )
-            for x, y, depth in projected
-        ]
-
-    def view_direction(self) -> Vector3D:
-        """Unit vector pointing from the camera into the scene."""
-        return self._basis()[2]
-
-    def _basis(self) -> Tuple[Vector3D, Vector3D, Vector3D]:
-        horizontal = cos(self.pitch)
-        eye_direction = (
-            horizontal * sin(self.yaw),
-            -horizontal * cos(self.yaw),
-            sin(self.pitch),
         )
-        forward = (
-            -eye_direction[0],
-            -eye_direction[1],
-            -eye_direction[2],
-        )
-        right = normalize(cross(forward, (0.0, 0.0, 1.0)))
-        up = cross(right, forward)
-        return right, up, forward
-
-
-def dot(first: Vector3D, second: Vector3D) -> float:
-    return first[0] * second[0] + first[1] * second[1] + first[2] * second[2]
-
-
-def cross(first: Vector3D, second: Vector3D) -> Vector3D:
-    return (
-        first[1] * second[2] - first[2] * second[1],
-        first[2] * second[0] - first[0] * second[2],
-        first[0] * second[1] - first[1] * second[0],
-    )
-
-
-def normalize(vector: Vector3D) -> Vector3D:
-    length = sqrt(dot(vector, vector))
-    if length <= 1e-12:
-        raise ValueError("Cannot normalize a zero-length vector.")
-    return vector[0] / length, vector[1] / length, vector[2] / length

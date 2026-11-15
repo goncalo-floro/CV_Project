@@ -5,9 +5,10 @@ from __future__ import annotations
 from math import ceil, cos, floor, pi, sin
 from typing import TYPE_CHECKING, Callable, List, Optional, Sequence, Tuple
 
+import glm
 import pygame
 
-from .camera import OrbitCamera, Point3D, ScreenPoint, cross, dot, normalize
+from .camera import OrbitCamera, Point3D, ScreenPoint
 
 
 if __package__ and __package__.startswith("src."):
@@ -38,7 +39,7 @@ _STRIP_WIDTH = 0.5
 _DOOR_SWING_STEPS = 12
 _OUTLINE_INSET = 0.03
 _TOLERANCE = 1e-6
-_LIGHT_DIRECTION = normalize((-0.45, -0.55, 0.7))
+_LIGHT_DIRECTION = glm.normalize(glm.dvec3(-0.45, -0.55, 0.7))
 _Color = Tuple[int, int, int]
 _Edge = Tuple[int, int]
 _PointAt = Callable[[float, float], int]
@@ -78,7 +79,10 @@ class _Panel:
         self.normal = normal
 
     def faces_camera(self, view_direction: Point3D) -> bool:
-        return self.normal is None or dot(self.normal, view_direction) < 0
+        return (
+            self.normal is None
+            or glm.dot(glm.dvec3(self.normal), view_direction) < 0
+        )
 
     def depth(self, screen_points: List[ScreenPoint]) -> float:
         return sum(screen_points[index][2] for index in self.corners) / len(
@@ -232,16 +236,7 @@ def floor_grid(
 
 def _inset_outline(room: RoomPlan, distance: float) -> List[Point]:
     """Floor outline moved ``distance`` metres into the room (mitred corners)."""
-    count = len(room.walls)
-    normals = [room.interior_normal(index) for index in range(count)]
-    inset = []
-    for index, (x, y) in enumerate(room.vertices):
-        before, after = normals[index - 1], normals[index]
-        factor = distance / max(0.2, 1.0 + dot((*before, 0.0), (*after, 0.0)))
-        inset.append(
-            (x + (before[0] + after[0]) * factor, y + (before[1] + after[1]) * factor)
-        )
-    return inset
+    return [(float(x), float(y)) for x, y in room.offset_outline(-distance)]
 
 
 def _wall_solid(
@@ -514,24 +509,18 @@ def _draw_translucent(
 
 
 def _shade_face(color: _Color, points: List[Point3D]) -> _Color:
+    """Simple two-sided diffuse shading from the face normal."""
+    origin = glm.dvec3(points[0])
     normal = None
     for index in range(1, len(points) - 1):
-        candidate = cross(
-            _subtract(points[index], points[0]),
-            _subtract(points[index + 1], points[0]),
+        candidate = glm.cross(
+            glm.dvec3(points[index]) - origin,
+            glm.dvec3(points[index + 1]) - origin,
         )
-        if dot(candidate, candidate) > 1e-12:
-            normal = normalize(candidate)
+        if glm.length2(candidate) > 1e-12:
+            normal = glm.normalize(candidate)
             break
     if normal is None:
         raise ValueError("Room face must contain three non-collinear points.")
-    brightness = 0.48 + 0.52 * abs(dot(normal, _LIGHT_DIRECTION))
+    brightness = 0.48 + 0.52 * abs(glm.dot(normal, _LIGHT_DIRECTION))
     return tuple(round(channel * brightness) for channel in color)
-
-
-def _subtract(first: Point3D, second: Point3D) -> Point3D:
-    return (
-        first[0] - second[0],
-        first[1] - second[1],
-        first[2] - second[2],
-    )

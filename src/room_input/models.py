@@ -1,8 +1,10 @@
 """Data models returned by room input readers."""
 
 from dataclasses import dataclass
-from math import hypot
 from typing import Tuple
+
+import glm
+import numpy as np
 
 
 Point = Tuple[float, float]
@@ -25,21 +27,16 @@ class Wall:
 
     @property
     def length(self) -> float:
-        return hypot(self.end[0] - self.start[0], self.end[1] - self.start[1])
+        return glm.distance(glm.dvec2(self.start), glm.dvec2(self.end))
 
     @property
     def direction(self) -> Point:
         """Unit vector pointing from ``start`` to ``end``."""
-        length = self.length
-        return (
-            (self.end[0] - self.start[0]) / length,
-            (self.end[1] - self.start[1]) / length,
-        )
+        return _point(glm.normalize(glm.dvec2(self.end) - glm.dvec2(self.start)))
 
     def point_at(self, distance: float) -> Point:
         """Point located ``distance`` metres from ``start`` along the wall."""
-        dx, dy = self.direction
-        return self.start[0] + dx * distance, self.start[1] + dy * distance
+        return _point(glm.dvec2(self.start) + glm.dvec2(self.direction) * distance)
 
 
 @dataclass(frozen=True)
@@ -85,20 +82,21 @@ class RoomPlan:
         return tuple(wall.start for wall in self.walls)
 
     @property
+    def vertex_array(self) -> np.ndarray:
+        """Floor outline as an (n, 2) array of metres."""
+        return np.array(self.vertices, dtype=np.float64)
+
+    @property
     def bounds(self) -> Bounds:
-        vertices = self.vertices
-        x_values = [point[0] for point in vertices]
-        y_values = [point[1] for point in vertices]
-        return min(x_values), min(y_values), max(x_values), max(y_values)
+        vertices = self.vertex_array
+        (min_x, min_y), (max_x, max_y) = vertices.min(axis=0), vertices.max(axis=0)
+        return float(min_x), float(min_y), float(max_x), float(max_y)
 
     @property
     def signed_area(self) -> float:
         """Shoelace area: positive when the walls run counter-clockwise."""
-        vertices = self.vertices
-        return sum(
-            start[0] * end[1] - end[0] * start[1]
-            for start, end in zip(vertices, vertices[1:] + vertices[:1])
-        ) / 2.0
+        x, y = self.vertex_array.T
+        return float(np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y) / 2.0)
 
     @property
     def area_m2(self) -> float:
@@ -129,29 +127,37 @@ class RoomPlan:
 
     def interior_normal(self, wall_index: int) -> Point:
         """Unit vector perpendicular to a wall, pointing into the room."""
-        dx, dy = self.walls[wall_index].direction
-        if self.signed_area > 0:
-            return -dy, dx
-        return dy, -dx
+        x, y = self.interior_normals[wall_index]
+        return float(x), float(y)
+
+    @property
+    def interior_normals(self) -> np.ndarray:
+        """(n, 2) array with the interior normal of every wall."""
+        vertices = self.vertex_array
+        directions = np.roll(vertices, -1, axis=0) - vertices
+        directions /= np.linalg.norm(directions, axis=1, keepdims=True)
+        sign = 1.0 if self.signed_area > 0 else -1.0
+        return sign * np.column_stack((-directions[:, 1], directions[:, 0]))
+
+    def offset_outline(self, distance: float) -> np.ndarray:
+        """Floor outline moved ``distance`` metres outwards (negative: inwards),
+        with mitred corners, as an (n, 2) array."""
+        vertices = self.vertex_array
+        after = self.interior_normals
+        before = np.roll(after, 1, axis=0)
+        alignment = np.sum(before * after, axis=1)
+        # The clamp keeps very sharp corners finite.
+        factor = distance / np.maximum(0.2, 1.0 + alignment)
+        return vertices - (before + after) * factor[:, None]
+
+    @property
+    def outer_array(self) -> np.ndarray:
+        """Exterior outline: the floor outline offset by the wall thickness."""
+        return self.offset_outline(self.wall_thickness)
 
     @property
     def outer_vertices(self) -> Tuple[Point, ...]:
-        """Exterior outline: the floor outline offset by the wall thickness."""
-        count = len(self.walls)
-        normals = [self.interior_normal(index) for index in range(count)]
-        outer = []
-        for index, (x, y) in enumerate(self.vertices):
-            before, after = normals[index - 1], normals[index]
-            alignment = before[0] * after[0] + before[1] * after[1]
-            # Mitre joint; the clamp keeps very sharp corners finite.
-            factor = self.wall_thickness / max(0.2, 1.0 + alignment)
-            outer.append(
-                (
-                    x - (before[0] + after[0]) * factor,
-                    y - (before[1] + after[1]) * factor,
-                )
-            )
-        return tuple(outer)
+        return tuple((float(x), float(y)) for x, y in self.outer_array)
 
     def outer_range(self, wall_index: int) -> Tuple[float, float]:
         """Extent of a wall's exterior face, measured along the interior wall.
@@ -161,11 +167,11 @@ class RoomPlan:
         concave ones.
         """
         wall = self.walls[wall_index]
-        outer = self.outer_vertices
-        dx, dy = wall.direction
-        first = outer[wall_index]
-        last = outer[(wall_index + 1) % len(outer)]
-        return (
-            (first[0] - wall.start[0]) * dx + (first[1] - wall.start[1]) * dy,
-            (last[0] - wall.start[0]) * dx + (last[1] - wall.start[1]) * dy,
-        )
+        outer = self.outer_array
+        corners = np.stack((outer[wall_index], outer[(wall_index + 1) % len(outer)]))
+        first, last = (corners - np.array(wall.start)) @ np.array(wall.direction)
+        return float(first), float(last)
+
+
+def _point(vector: glm.dvec2) -> Point:
+    return float(vector.x), float(vector.y)

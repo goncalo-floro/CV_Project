@@ -1,4 +1,13 @@
-"""Main Pygame window layout and rendering."""
+"""Main Pygame window layout and rendering.
+
+Layout of the window, from top to bottom:
+
+* header: title, name of the open file, "Abrir projeto" and "Sair" buttons;
+* panel: one line with the room summary and, below it, the 3D room view;
+* a line with the mouse / keyboard controls (inside the panel, at the bottom);
+* optional boxes drawn over the bottom of the window: a red one with the
+  last error and a yellow one with the import warnings.
+"""
 
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
@@ -9,12 +18,14 @@ from .camera import OrbitCamera
 from .room_view import draw_room
 
 
+# Works both as ``python src/main.py`` and as ``python -m src.main``.
 if __package__ and __package__.startswith("src."):
     from ..room_input import RoomPlan
 else:
     from room_input import RoomPlan
 
 
+# Colours as (red, green, blue), 0-255.
 BACKGROUND_COLOR = (24, 28, 36)
 PANEL_COLOR = (33, 38, 48)
 TEXT_COLOR = (232, 236, 242)
@@ -25,11 +36,15 @@ EXIT_COLOR = (150, 57, 62)
 EXIT_HOVER_COLOR = (185, 71, 77)
 ERROR_COLOR = (120, 45, 50)
 WARNING_COLOR = (112, 84, 28)
+# The window lists at most this many warnings; the console has them all.
 MAX_WARNINGS_SHOWN = 4
 
 
 class MainWindow:
+    """Draws the whole window each frame and remembers clickable areas."""
+
     def __init__(self) -> None:
+        # ``Font(None, size)`` uses Pygame's built-in default font.
         self.title_font = pygame.font.Font(None, 40)
         self.body_font = pygame.font.Font(None, 24)
         self.small_font = pygame.font.Font(None, 19)
@@ -38,6 +53,7 @@ class MainWindow:
         self.warning_rect: Optional[pygame.Rect] = None
 
     def button_rects(self, screen_width: int) -> Tuple[pygame.Rect, pygame.Rect]:
+        """Rectangles of the ``(open, exit)`` buttons, aligned to the right edge."""
         exit_rect = pygame.Rect(max(16, screen_width - 104), 20, 80, 44)
         open_rect = pygame.Rect(max(16, exit_rect.left - 172), 20, 160, 44)
         return open_rect, exit_rect
@@ -52,6 +68,18 @@ class MainWindow:
         button_rects: Tuple[pygame.Rect, pygame.Rect],
         show_warnings: bool = True,
     ) -> None:
+        """Draw one full frame of the window.
+
+        Args:
+            screen: Surface of the window.
+            room: Room to show, or ``None`` if no room is loaded.
+            current_path: File whose name is shown under the title.
+            error_message: Last error, shown in a red box (``None``: no box).
+            camera: Camera used to draw the 3D view.
+            button_rects: ``(open, exit)`` rectangles from :meth:`button_rects`.
+            show_warnings: Whether to show the warnings box (if any).
+        """
+        # Header.
         screen.fill(BACKGROUND_COLOR)
         screen.blit(
             self.title_font.render("Interior Design Simulator", True, TEXT_COLOR),
@@ -68,6 +96,8 @@ class MainWindow:
             screen, button_rects[1], "Sair", EXIT_COLOR, EXIT_HOVER_COLOR
         )
 
+        # Panel that fills the rest of the window (``max(1, ...)`` keeps
+        # the size valid when the window is tiny).
         panel = pygame.Rect(
             28,
             102,
@@ -92,6 +122,9 @@ class MainWindow:
             self.small_font.render(controls, True, SUBTITLE_COLOR),
             (panel.left + 20, panel.bottom - 26),
         )
+
+        # Message boxes are stacked upwards from the bottom of the window:
+        # the error box first, then the warnings box just above it.
         bottom = screen.get_height() - 12
         if error_message:
             bottom = self._draw_box(screen, [error_message], ERROR_COLOR, bottom).top - 8
@@ -109,6 +142,7 @@ class MainWindow:
         color: Tuple[int, int, int],
         hover_color: Tuple[int, int, int],
     ) -> None:
+        """Draw a rounded button, lighter while the mouse is over it."""
         button_color = (
             hover_color
             if rect.collidepoint(pygame.mouse.get_pos())
@@ -125,6 +159,7 @@ class MainWindow:
         room: RoomPlan,
         camera: OrbitCamera,
     ) -> None:
+        """Draw the summary line (sizes, area, counts) and the 3D view below it."""
         min_x, min_y, max_x, max_y = room.bounds
         summary = (
             "Dimensões: {:.2f} x {:.2f} m   |   Área: {:.2f} m²"
@@ -143,6 +178,8 @@ class MainWindow:
             self.body_font.render(summary, True, TEXT_COLOR),
             (panel.left + 20, panel.top + 16),
         )
+        # Area of the panel left for the 3D view (between the summary line
+        # and the controls line).
         room_area = pygame.Rect(
             panel.left + 20,
             panel.top + 54,
@@ -158,7 +195,13 @@ class MainWindow:
         color: Tuple[int, int, int],
         bottom: int,
     ) -> pygame.Rect:
-        """Draw word-wrapped paragraphs in a box whose bottom edge is ``bottom``."""
+        """Draw word-wrapped paragraphs in a box whose bottom edge is ``bottom``.
+
+        Paragraphs starting with ``-`` are list items: their continuation
+        lines are indented. Returns the rectangle of the box.
+        """
+        # Word wrap: add words to the current line until it would become
+        # wider than the box, then start a new line.
         max_width = max(80, screen.get_width() - 72)
         lines: List[str] = []
         for paragraph in paragraphs:
@@ -173,6 +216,7 @@ class MainWindow:
             if current_line:
                 lines.append(current_line)
 
+        # The box grows upwards from ``bottom`` to fit all the lines.
         line_height = self.error_font.get_linesize()
         box_height = line_height * len(lines) + 20
         box = pygame.Rect(
@@ -188,6 +232,8 @@ class MainWindow:
 
 
 def _warning_lines(warnings: Sequence[str]) -> List[str]:
+    """Paragraphs for the warnings box: a header, the first few warnings
+    as list items, and a note about how many more there are."""
     count = len(warnings)
     lines = [
         "{} aviso{} ao carregar; os elementos com problemas foram ignorados "

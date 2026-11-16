@@ -1,6 +1,18 @@
 """Orbit camera: view matrix and orthographic projection (PyGLM + NumPy).
 
 World coordinates are metres with Z pointing up; the floor is at z = 0.
+
+The rendering pipeline for a point is the classic one:
+
+    world point --(view matrix)--> camera space
+                --(projection matrix)--> normalised device coordinates (-1..1)
+                --(viewport)--> screen pixels
+
+The camera orbits around a target point (the centre of the room). Its
+position is described by two angles: ``yaw`` (rotation around the vertical
+Z axis) and ``pitch`` (how far above the floor plane it looks from). The
+projection is orthographic (no perspective), so parallel lines stay
+parallel and the room keeps its proportions at any distance.
 """
 
 from math import pi, radians
@@ -11,18 +23,31 @@ import numpy as np
 import pygame
 
 
+# A point in world space: (x, y, z) in metres.
 Point3D = Tuple[float, float, float]
+# A projected point: (screen x, screen y) in pixels plus its depth.
 ScreenPoint = Tuple[int, int, float]
 
-_WORLD_UP = glm.dvec3(0.0, 0.0, 1.0)
-_MARGIN = 36
+_WORLD_UP = glm.dvec3(0.0, 0.0, 1.0)  # Z is "up" in the world
+_MARGIN = 36  # empty pixels kept around the room when fitting it in the view
 
 
 class OrbitCamera:
+    """Camera that orbits around the room, with zoom and pan.
+
+    Attributes:
+        yaw: Rotation around the vertical axis, in radians.
+        pitch: Elevation angle above the floor, in radians (12-82 degrees,
+            so the camera always looks at the room from above).
+        zoom: Scale factor (1.0 = the room fits the view).
+        pan_x, pan_y: Screen offset of the view, in pixels.
+    """
+
     def __init__(self) -> None:
         self.reset()
 
     def reset(self) -> None:
+        """Go back to the initial view (diagonal, from above, no zoom/pan)."""
         self.yaw = radians(45)
         self.pitch = radians(38)
         self.zoom = 1.0
@@ -30,19 +55,34 @@ class OrbitCamera:
         self.pan_y = 0.0
 
     def orbit(self, dx: float, dy: float) -> None:
+        """Rotate the camera by a mouse movement of ``(dx, dy)`` pixels.
+
+        Horizontal movement changes the yaw (wrapping around 360 degrees);
+        vertical movement changes the pitch, clamped so the camera can
+        neither go below the floor nor look straight down.
+        """
         self.yaw = (self.yaw + dx * 0.01) % (2 * pi)
         self.pitch = min(radians(82), max(radians(12), self.pitch + dy * 0.01))
 
     def pan(self, dx: float, dy: float) -> None:
+        """Move the view by a mouse movement of ``(dx, dy)`` pixels."""
         self.pan_x += dx
         self.pan_y += dy
 
     def zoom_by(self, steps: int) -> None:
-        steps = max(-8, min(8, steps))
+        """Zoom in (positive ``steps``) or out (negative), 12% per step.
+
+        The zoom is kept between 0.35x and 4x.
+        """
+        steps = max(-8, min(8, steps))  # ignore huge jumps from fast wheels
         self.zoom = min(4.0, max(0.35, self.zoom * 1.12**steps))
 
     def eye_direction(self) -> glm.dvec3:
-        """Unit vector pointing from the target towards the camera."""
+        """Unit vector pointing from the target towards the camera.
+
+        Spherical coordinates: ``cos(pitch)`` is the horizontal part, split
+        into x / y by the yaw, and ``sin(pitch)`` is the vertical part.
+        """
         horizontal = glm.cos(self.pitch)
         return glm.dvec3(
             horizontal * glm.sin(self.yaw),
@@ -55,7 +95,12 @@ class OrbitCamera:
         return -self.eye_direction()
 
     def view_matrix(self, target: Point3D) -> glm.dmat4:
-        """World -> camera space. Orthographic, so the eye distance is irrelevant."""
+        """World -> camera space. Orthographic, so the eye distance is irrelevant.
+
+        ``lookAt`` builds the matrix that places the camera at
+        ``target + eye_direction`` looking at ``target``. In camera space
+        the camera looks down its -Z axis, X points right and Y points up.
+        """
         center = glm.dvec3(*target)
         return glm.lookAt(center + self.eye_direction(), center, _WORLD_UP)
 
@@ -66,21 +111,31 @@ class OrbitCamera:
 
         Zoom and pan (in pixels) are applied by shrinking and shifting the
         visible window, exactly like a 2D camera over the projected plan.
+
+        Returns ``None`` if the points have no width or height on screen.
         """
+        # Bounding box of the points as seen by the camera (x / y only).
         low = view_points[:, :2].min(axis=0)
         high = view_points[:, :2].max(axis=0)
         size = high - low
         if np.any(size <= 0):
             return None
 
+        # Largest scale at which the box fits in the area (minus margins),
+        # in both directions, then multiplied by the user's zoom.
         pixels_per_metre = min(
             (area.width - 2 * _MARGIN) / size[0],
             (area.height - 2 * _MARGIN) / size[1],
         ) * self.zoom
+        # Centre of the visible window, shifted by the pan (converted from
+        # pixels to metres). Screen y grows downwards, hence the "+".
         center_x = (low[0] + high[0]) / 2 - self.pan_x / pixels_per_metre
         center_y = (low[1] + high[1]) / 2 + self.pan_y / pixels_per_metre
+        # Half the size of the visible window, in metres.
         half_width = area.width / 2 / pixels_per_metre
         half_height = area.height / 2 / pixels_per_metre
+        # ortho(left, right, bottom, top, near, far) maps that window to
+        # -1..1. Depth is not used for clipping, so near / far do not matter.
         return glm.ortho(
             float(center_x - half_width),
             float(center_x + half_width),
@@ -102,6 +157,9 @@ class OrbitCamera:
         The view is scaled so that the first ``fit_count`` points (all of
         them by default) fill ``area``; the remaining points use that scale.
         Larger depth means farther from the camera.
+
+        Returns an empty list when nothing can be drawn (area too small,
+        no points, or the points collapse to a line).
         """
         if area.width <= 2 * _MARGIN or area.height <= 2 * _MARGIN or not points:
             return []
@@ -109,6 +167,9 @@ class OrbitCamera:
         if count <= 0:
             return []
 
+        # Homogeneous coordinates: (x, y, z, 1), so that 4x4 matrices can
+        # also apply translations. Points are rows, so ``p @ M.T`` is the
+        # same as ``M @ p`` for each point.
         world = np.asarray(points, dtype=np.float64).reshape(-1, 3)
         homogeneous = np.hstack((world, np.ones((len(world), 1))))
         view = np.array(self.view_matrix(target), dtype=np.float64)
@@ -118,6 +179,7 @@ class OrbitCamera:
         if projection is None:
             return []
         clip = camera_space @ np.array(projection, dtype=np.float64).T
+        # (Orthographic projection keeps w = 1, so no perspective divide.)
 
         # Normalised device coordinates (-1..1) -> pixels; screen y grows down.
         screen_x = np.rint(area.centerx + clip[:, 0] * area.width / 2)

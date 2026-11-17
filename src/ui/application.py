@@ -1,0 +1,206 @@
+"""Application lifecycle and event handling.
+
+:func:`run` owns the main loop: it creates the Pygame window, loads the
+default room, and then, 60 times per second, processes the input events
+(mouse, keyboard, window resizes) and redraws the whole window.
+"""
+
+from pathlib import Path
+from typing import Tuple
+
+import pygame
+
+
+# The imports work both when the program is started as ``python src/main.py``
+# (``room_input`` is a top-level package) and as ``python -m src.main``
+# (everything lives inside the ``src`` package).
+if __package__ and __package__.startswith("src."):
+    from ..room_input import RoomInputError, RoomPlan, load_dxf
+else:
+    from room_input import RoomInputError, RoomPlan, load_dxf
+
+from .camera import OrbitCamera
+from .file_dialog import FileDialogError, choose_dxf_file
+from .main_window import MainWindow
+
+
+# Room shown when the application starts: <project>/files/sala_simples.dxf.
+DEFAULT_ROOM_PATH = (
+    Path(__file__).resolve().parents[2] / "files" / "sala_simples.dxf"
+)
+
+
+def initial_window_size() -> Tuple[int, int]:
+    """Choose a large but resizable starting window for the primary display.
+
+    The window takes about 88% x 84% of the desktop (but at least
+    640 x 480). If the desktop size cannot be found, 1100 x 700 is used.
+    """
+    desktop_sizes = pygame.display.get_desktop_sizes()
+    if desktop_sizes and desktop_sizes[0][0] > 0 and desktop_sizes[0][1] > 0:
+        desktop_width, desktop_height = desktop_sizes[0]
+    else:
+        # Older fallback API; it may also report 0 on some systems.
+        display_info = pygame.display.Info()
+        desktop_width, desktop_height = display_info.current_w, display_info.current_h
+        if desktop_width <= 0 or desktop_height <= 0:
+            return 1100, 700
+
+    width = min(desktop_width, max(640, round(desktop_width * 0.88)))
+    height = min(desktop_height, max(480, round(desktop_height * 0.84)))
+    return width, height
+
+
+def _resize_screen(
+    screen: pygame.Surface, width: int, height: int
+) -> pygame.Surface:
+    """Recreate the window surface with a new size (no-op if unchanged/invalid)."""
+    if width <= 0 or height <= 0 or screen.get_size() == (width, height):
+        return screen
+    return pygame.display.set_mode((width, height), pygame.RESIZABLE)
+
+
+def _report_warnings(path: Path, room: RoomPlan) -> None:
+    """Print the full list of import warnings; the window shows a summary."""
+    for warning in room.warnings:
+        print("Aviso ({}): {}".format(path.name, warning))
+
+
+def run() -> None:
+    """Open the window and run the application until the user quits.
+
+    Controls: left drag pans, right drag orbits, the mouse wheel zooms,
+    ``R`` resets the view and ``Esc`` (or the "Sair" button) quits. The
+    "Abrir projeto" button opens a file dialog to load another DXF.
+    """
+    pygame.init()
+    try:
+        screen = pygame.display.set_mode(initial_window_size(), pygame.RESIZABLE)
+        pygame.display.set_caption("Interior Design Simulator")
+        window = MainWindow()
+        camera = OrbitCamera()
+        clock = pygame.time.Clock()
+
+        # --- Application state -------------------------------------------
+        current_path = DEFAULT_ROOM_PATH  # file shown in the title area
+        error_message = None  # last load error, shown in a red box
+        show_warnings = True  # the warnings box can be closed by clicking it
+        try:
+            room = load_dxf(current_path)
+        except (OSError, UnicodeError, RoomInputError) as error:
+            room = None  # the window then asks the user to open a file
+            error_message = "Não foi possível carregar {}: {}".format(
+                current_path.name, error
+            )
+        else:
+            _report_warnings(current_path, room)
+
+        running = True
+        # "pan" while the left button is held, "orbit" while the right one
+        # is held, None otherwise.
+        drag_mode = None
+
+        # --- Main loop: handle events, then redraw ------------------------
+        while running:
+            # (open_rect, exit_rect); recomputed because the window can resize.
+            button_rects = window.button_rects(screen.get_width())
+            for event in pygame.event.get():
+                # Window resized (different events depending on the platform
+                # and Pygame version, so all of them are handled).
+                if event.type in (
+                    pygame.VIDEORESIZE,
+                    pygame.WINDOWRESIZED,
+                    pygame.WINDOWSIZECHANGED,
+                ):
+                    if event.type == pygame.VIDEORESIZE:
+                        width, height = event.size
+                    else:
+                        width, height = event.x, event.y
+                    screen = _resize_screen(screen, width, height)
+                    button_rects = window.button_rects(screen.get_width())
+                elif event.type in (pygame.WINDOWMAXIMIZED, pygame.WINDOWRESTORED):
+                    width, height = pygame.display.get_window_size()
+                    screen = _resize_screen(screen, width, height)
+                    button_rects = window.button_rects(screen.get_width())
+
+                # Quit: window close button or Esc.
+                elif event.type == pygame.QUIT:
+                    running = False
+                elif event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+                    running = False
+
+                # R: put the camera back in its initial position.
+                elif event.type == pygame.KEYDOWN and event.key == pygame.K_r:
+                    camera.reset()
+
+                # Left click: warnings box, buttons, or start panning.
+                elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                    if window.warning_rect and window.warning_rect.collidepoint(
+                        event.pos
+                    ):
+                        show_warnings = False  # clicking the box closes it
+                        continue
+                    if button_rects[1].collidepoint(event.pos):  # "Sair"
+                        running = False
+                        break
+                    if button_rects[0].collidepoint(event.pos):  # "Abrir projeto"
+                        try:
+                            selected_path = choose_dxf_file()
+                        except FileDialogError as error:
+                            error_message = str(error)
+                            continue
+
+                        if selected_path is None:
+                            continue  # the user cancelled the dialog
+                        try:
+                            selected_room = load_dxf(selected_path)
+                        except (OSError, UnicodeError, RoomInputError) as error:
+                            # Keep showing the previous room; only report.
+                            error_message = "Não foi possível carregar {}: {}".format(
+                                selected_path.name, error
+                            )
+                        else:
+                            room = selected_room
+                            current_path = selected_path
+                            error_message = None
+                            show_warnings = True
+                            _report_warnings(current_path, room)
+                            camera.reset()
+                    else:
+                        drag_mode = "pan"
+
+                # Right button held: orbit the camera.
+                elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 3:
+                    drag_mode = "orbit"
+                elif (
+                    event.type == pygame.MOUSEBUTTONUP
+                    and event.button in (1, 3)
+                ):
+                    drag_mode = None
+
+                # Mouse moved while dragging: ``event.rel`` is the movement in
+                # pixels since the previous event.
+                elif event.type == pygame.MOUSEMOTION and drag_mode:
+                    if drag_mode == "orbit":
+                        camera.orbit(*event.rel)
+                    else:
+                        camera.pan(*event.rel)
+
+                # Wheel: ``event.y`` is +1 per notch up (zoom in), -1 down.
+                elif event.type == pygame.MOUSEWHEEL:
+                    camera.zoom_by(event.y)
+
+            # Redraw everything from scratch every frame.
+            window.draw(
+                screen,
+                room,
+                current_path,
+                error_message,
+                camera,
+                button_rects,
+                show_warnings,
+            )
+            pygame.display.flip()  # show the finished frame
+            clock.tick(60)  # limit to 60 frames per second
+    finally:
+        pygame.quit()

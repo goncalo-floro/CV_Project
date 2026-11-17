@@ -1,1 +1,4 @@
 pygame>=2.6.0
+numpy>=1.24
+PyGLM>=2.7
+ezdxf>=1.1

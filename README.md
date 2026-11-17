@@ -4,7 +4,8 @@ Simulador de interiores com medidas reais, entrada de divisões e planeamento de
 
 ## Como correr
 
-Requer Python 3 e Pygame.
+Requer Python 3. Dependências (`requirements.txt`): Pygame (janela), NumPy e
+PyGLM (matemática vetorial e matrizes) e ezdxf (leitura de DXF do AutoCAD).
 
 **Windows (PowerShell):**
 
@@ -29,12 +30,70 @@ python3 src/main.py
 ```text
 CV_Project/
 ├── presentations/  # Apresentação do projeto
+├── files/          # Exemplos de entrada
 ├── src/
-│   ├── main.py     # Entrada e ciclo principal da aplicação
-│   ├── room_input/ # Entrada de divisões (DXF e JSON)
+│   ├── main.py     # Ponto de entrada da aplicação
+│   ├── room_input/
+│   │   ├── dxf.py        # Leitura DXF (ezdxf) e conversão para metros
+│   │   ├── geometry.py   # Ordenação e validação das paredes e aberturas
+│   │   ├── models.py     # Wall, Opening e RoomPlan
+│   │   └── errors.py     # Erros de importação
 │   ├── scene/      # Modelo e geometria da divisão
 │   ├── rendering/  # Renderização e iluminação
-│   └── ui/         # Interface
+│   └── ui/
+│       ├── application.py # Ciclo e eventos da aplicação
+│       ├── camera.py      # Órbita, zoom; matrizes de vista/projeção (PyGLM)
+│       ├── file_dialog.py # Seletor de ficheiros
+│       ├── main_window.py # Janela e controlos
+│       └── room_view.py   # Desenho da sala
 ├── requirements.txt
 └── README.md
 ```
+
+## Room input
+
+```python
+from src.room_input import load_dxf
+
+room = load_dxf("files/sala_complexa.dxf")
+print(room.area_m2, room.bounds, room.wall_height)
+for opening in room.openings:
+    print(opening.kind, opening.wall_index, opening.start, opening.end)
+```
+
+### Convenções do DXF
+
+As entidades podem ser `LINE` ou `LWPOLYLINE` (só troços retos); os outros
+layers são ignorados e os nomes dos layers não distinguem maiúsculas. As
+unidades vêm de `$INSUNITS` (mm, cm, m, polegadas, ...) e **tudo é convertido
+para metros** ao carregar.
+
+Sistema de coordenadas do programa: 1 unidade = 1 metro, X/Y no plano do chão
+(mesma origem do DXF), Z para cima e chão em z = 0. Os objetos a colocar na
+sala têm de usar a mesma escala; modelos glTF (Y para cima) precisam de uma
+rotação de +90° em torno de X.
+
+| Layer     | Conteúdo | Elevação (código 30) | Espessura (código 39) |
+|-----------|----------|----------------------|-----------------------|
+| `WALLS`   | Contorno fechado do chão (uma polilinha fechada ou linhas soltas; qualquer polígono simples) | cota do chão | pé-direito (omissão: 2.70 m) |
+| `WINDOWS` | Um troço por janela, desenhado sobre a parede | altura do peitoril | altura da janela |
+| `DOORS`   | Um troço por porta, desenhado sobre a parede | altura da soleira | altura da porta |
+
+As linhas de `WALLS` são a **face interior** das paredes (por isso a área e as
+dimensões são as do espaço útil); a espessura cresce para fora, com cantos em
+esquadria. A espessura lê-se da variável de cabeçalho `$USERR1` (comando
+`USERR1` do AutoCAD, nas unidades do desenho); se não existir ou for 0, usa-se
+0.20 m. Também pode ser forçada com `load_dxf(..., wall_thickness=0.15)`.
+
+Linhas de portas/janelas desenhadas no chão sem espessura usam os valores
+por omissão: portas 0.00–2.10 m, janelas 0.90–2.10 m. Cada abertura tem de
+estar sobre uma única parede (tolerância de 1 cm), caber no pé-direito e não
+se sobrepor a outra abertura da mesma parede (nem entrar no canto de uma
+parede côncava, onde a face exterior é mais curta).
+
+### Erros e avisos
+
+Só impedem o carregamento os problemas que não deixam haver sala: ficheiro
+ilegível, sem unidades, ou paredes que não formam um contorno fechado e simples.
+Tudo o resto é **aviso**: o elemento com problema é ignorado (ou corrigido) e o
+resto da sala é carregado.

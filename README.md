@@ -31,6 +31,7 @@ python3 src/main.py
 CV_Project/
 ├── presentations/  # Apresentação do projeto
 ├── files/          # Exemplos de entrada
+├── models/         # Modelos 3D (glTF), uma pasta por pack/objeto
 ├── src/
 │   ├── main.py     # Ponto de entrada da aplicação
 │   ├── room_input/
@@ -47,6 +48,7 @@ CV_Project/
 │       ├── main_window.py # Janela e controlos
 │       └── room_view.py   # Desenho da sala
 ├── requirements.txt
+├── CREDITS.md      # Autores e licenças dos modelos/texturas externos
 └── README.md
 ```
 

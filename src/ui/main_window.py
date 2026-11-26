@@ -179,6 +179,7 @@ class MainWindow:
                     camera,
                     editor.views(),
                     self.cut_walls,
+                    editor.player_view(),
                 )
             screen.set_clip(previous_clip)
         else:
@@ -189,7 +190,7 @@ class MainWindow:
 
         if first_person is not None and pipeline is not None:
             self.pipeline_panel.draw(screen, layout.sidebar, pipeline)
-            controls = "WASD / setas: andar   Shift: correr   Arrastar: olhar   R: voltar ao início"
+            controls = "WASD / setas: andar   Shift: correr   Arrastar: olhar"
         else:
             self.sidebar.draw(screen, layout.sidebar, editor.selected)
             controls = (

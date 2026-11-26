@@ -132,15 +132,19 @@ porta. Encostar é permitido.
 
 ## Primeira pessoa
 
-O botão **Primeira pessoa** põe-nos dentro da sala, à altura dos olhos
-(1.60 m), com perspetiva; **Voltar** regressa ao editor com os móveis como
-estavam.
+A pessoa aparece no editor como um **círculo amarelo** (com um traço para onde
+está virada). Arrasta-se como um móvel, mas não se seleciona, roda nem apaga.
+Tem caixa de colisão: os móveis não podem ficar em cima dela e ela não pode ir
+para cima deles (fica vermelha). Ao carregar uma sala, é posta num sítio livre
+de onde se vê a maior parte da sala.
+
+O botão **Primeira pessoa** põe-nos nessa posição, à altura dos olhos
+(1.60 m), com perspetiva; **Voltar** regressa ao editor, com o círculo onde a pessoa parou.
 
 | Ação | Como |
 |------|------|
 | Andar | `W` `A` `S` `D` ou setas (`Shift` para correr) |
 | Olhar à volta | Arrastar o rato na vista |
-| Voltar ao ponto de partida | `R` |
 
 O corpo é um círculo de 25 cm de raio: não atravessa paredes nem móveis e
 desliza ao longo deles.

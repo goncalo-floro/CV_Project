@@ -103,10 +103,13 @@ def run() -> None:
     rotate it and ``Delete`` (or the sidebar button) removes it. Clicking
     another piece selects it; clicking empty space clears the selection.
 
+    The person (yellow circle) is dragged like a piece of furniture; it is
+    where the first-person view starts.
+
     First person ("Primeira pessoa" button, "Voltar" to come back): WASD or
-    the arrow keys walk (Shift runs), dragging the mouse looks around and
-    ``R`` goes back to the starting spot. The render pipeline runs every
-    frame (its passes are placeholders for now).
+    the arrow keys walk (Shift runs) and dragging the mouse looks around.
+    The render pipeline runs every frame (its passes are placeholders for
+    now).
     """
     pygame.init()
     try:
@@ -179,9 +182,7 @@ def run() -> None:
 
                 # R: put the camera back in its initial position.
                 elif event.type == pygame.KEYDOWN and event.key == pygame.K_r:
-                    if first_person:
-                        walker.enter(editor.layout)
-                    else:
+                    if not first_person:
                         camera.reset()
 
                 # The keys below only edit furniture: not in first person

@@ -8,7 +8,12 @@ rotated with the piece. A position is valid when:
 * the footprint is entirely inside the floor outline (it may touch the
   walls but not go through them), and
 * it does not overlap the footprint of another piece, nor the area a door
-  needs to swing open.
+  needs to swing open, nor the person (:class:`Player`).
+
+The person is a circle on the floor (the first-person body). It has its
+own rule, :meth:`FurnitureLayout.can_stand`: inside the room, away from
+the walls and from every footprint. So the two never overlap, whichever
+of them is moved.
 
 Touching is allowed: the footprints are shrunk by :data:`_CONTACT_GAP`
 before testing, so pieces can stand flush against a wall or each other.
@@ -30,6 +35,8 @@ if TYPE_CHECKING:
 
 # Overlaps smaller than this (1 mm) are ignored, so flush contact is valid.
 _CONTACT_GAP = 0.001
+PLAYER_RADIUS = 0.25  # metres: the person's body on the floor
+_SPAWN_SEARCH_STEP = 0.1  # grid used to look for a free spot for the person
 _Polygon = np.ndarray  # (K, 2) convex or simple polygon, metres
 
 
@@ -67,6 +74,22 @@ class PlacedFurniture:
         ]
 
 
+@dataclass(eq=False)
+class Player:
+    """The person who walks around the room in first person.
+
+    Attributes:
+        x, y: Floor position, in metres.
+        yaw: Direction the person faces (radians, 0 = +X, counter-clockwise).
+        radius: Size of the body (its collision circle).
+    """
+
+    x: float = 0.0
+    y: float = 0.0
+    yaw: float = 0.0
+    radius: float = PLAYER_RADIUS
+
+
 def footprint(model: FurnitureModel, x: float, y: float, rotation: float) -> _Polygon:
     """Footprint corners of ``model`` placed at ``(x, y)`` with ``rotation``."""
     half_w, half_d = model.half_extents
@@ -85,6 +108,38 @@ class FurnitureLayout:
         self.items: List[PlacedFurniture] = []
         self._outline = np.asarray(room.vertices, dtype=np.float64)
         self._door_areas = _door_swing_areas(room)
+        self.player = Player()
+        self.spawn_player()
+
+    def spawn_player(self) -> None:
+        """Put the person where most of the room can be seen.
+
+        The preferred spot is a third of the way back along the longer
+        side of the room's bounding box, facing along that side. That spot
+        may be outside the floor (L-shaped rooms) or inside a piece of
+        furniture, so the free spot closest to it is searched on a 10 cm
+        grid (see :meth:`can_stand`).
+        """
+        min_x, min_y, max_x, max_y = self.room.bounds
+        cx, cy = (min_x + max_x) / 2, (min_y + max_y) / 2
+        if max_x - min_x >= max_y - min_y:
+            direction, extent = (1.0, 0.0), max_x - min_x
+        else:
+            direction, extent = (0.0, 1.0), max_y - min_y
+        want_x = cx - direction[0] * extent / 3
+        want_y = cy - direction[1] * extent / 3
+        candidates = [
+            (float(x), float(y))
+            for x in np.arange(min_x, max_x, _SPAWN_SEARCH_STEP)
+            for y in np.arange(min_y, max_y, _SPAWN_SEARCH_STEP)
+        ]
+        candidates.sort(key=lambda p: (p[0] - want_x) ** 2 + (p[1] - want_y) ** 2)
+        radius = self.player.radius
+        x, y = next(
+            (p for p in candidates if self.can_stand(p[0], p[1], radius)), (cx, cy)
+        )
+        self.player.x, self.player.y = x, y
+        self.player.yaw = float(np.arctan2(direction[1], direction[0]))
 
     def can_place(
         self,
@@ -97,10 +152,20 @@ class FurnitureLayout:
         """Whether ``model`` fits at ``(x, y, rotation)``.
 
         ``ignore`` is left out of the test: it is the piece being moved,
-        which must not collide with its own old position.
+        which must not collide with its own old position. The piece must
+        not cover the person either.
         """
         box = _shrink(footprint(model, x, y, rotation), _CONTACT_GAP)
         if not _inside_polygon(box, self._outline):
+            return False
+        half_w, half_d = model.half_extents
+        player = self.player
+        if (
+            _point_rect_distance(
+                np.array((player.x, player.y)), x, y, rotation, half_w, half_d
+            )
+            < player.radius
+        ):
             return False
         obstacles: Iterable[_Polygon] = self._door_areas + [
             item.footprint() for item in self.items if item is not ignore
@@ -145,10 +210,22 @@ def _point_box_distance(point: np.ndarray, item: PlacedFurniture) -> float:
     there the box is axis-aligned and the distance is the length of the
     part of the offset that sticks out of the half extents.
     """
-    c, s = cos(item.rotation), sin(item.rotation)
-    dx, dy = point[0] - item.x, point[1] - item.y
-    local_x, local_y = c * dx + s * dy, -s * dx + c * dy
     half_w, half_d = item.model.half_extents
+    return _point_rect_distance(point, item.x, item.y, item.rotation, half_w, half_d)
+
+
+def _point_rect_distance(
+    point: np.ndarray,
+    x: float,
+    y: float,
+    rotation: float,
+    half_w: float,
+    half_d: float,
+) -> float:
+    """Distance from ``point`` to a rotated rectangle (0 if inside it)."""
+    c, s = cos(rotation), sin(rotation)
+    dx, dy = point[0] - x, point[1] - y
+    local_x, local_y = c * dx + s * dy, -s * dx + c * dy
     out_x = max(abs(local_x) - half_w, 0.0)
     out_y = max(abs(local_y) - half_d, 0.0)
     return float(np.hypot(out_x, out_y))

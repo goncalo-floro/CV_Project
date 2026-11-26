@@ -322,13 +322,15 @@ def draw_room(
     camera: OrbitCamera,
     furniture: Sequence[FurnitureView] = (),
     cut_walls: bool = False,
+    player: Optional[PlayerView] = None,
 ) -> None:
     """Draw the room in 3D inside ``area`` of ``screen``, seen by ``camera``.
 
     ``furniture`` lists the pieces to draw with the room (placed ones and
     the one being dragged), each with its highlight style. With
     ``cut_walls`` the walls facing the camera are drawn only
-    :data:`CUT_WALL_HEIGHT` tall.
+    :data:`CUT_WALL_HEIGHT` tall. ``player`` is the person's circle, drawn
+    on the floor.
     """
     wall_height = room.wall_height
     if wall_height <= 0 or area.width <= 0 or area.height <= 0:
@@ -352,10 +354,13 @@ def draw_room(
         return
 
     def footprints() -> None:
-        # Footprints (collision boxes) on the floor, under the furniture.
+        # Footprints (collision boxes) and the person, on the floor, under
+        # the furniture.
         for view in furniture:
             if view.outline_color is not None:
                 _draw_footprint(screen, camera, view)
+        if player is not None:
+            _draw_player(screen, camera, player)
 
     _draw_scene(screen, geometry, projector, furniture, after_floor=footprints)
 
@@ -806,6 +811,58 @@ def _furniture_colors(view: FurnitureView, world: np.ndarray) -> List[_Color]:
         color = color * 0.35 + np.array(view.tint) * 0.65
     shaded = np.clip(np.rint(color * brightness[:, None]), 0, 255).astype(int)
     return [tuple(c) for c in shaded.tolist()]
+
+
+class PlayerView:
+    """How to draw the person: floor position, facing, size and colour."""
+
+    def __init__(
+        self, x: float, y: float, yaw: float, radius: float, color: _Color
+    ) -> None:
+        self.x, self.y, self.yaw = x, y, yaw
+        self.radius = radius
+        self.color = color
+
+
+_PLAYER_SEGMENTS = 24  # straight pieces of the circle
+_PLAYER_ALPHA = 110  # opacity of the disc's fill
+
+
+def _circle_points(x: float, y: float, radius: float) -> np.ndarray:
+    """Points of a circle on the floor (slightly above it, z = 5 mm)."""
+    angles = np.linspace(0.0, 2 * pi, _PLAYER_SEGMENTS, endpoint=False)
+    return np.column_stack(
+        (x + radius * np.cos(angles), y + radius * np.sin(angles), np.full(len(angles), 0.005))
+    )
+
+
+def player_hull(
+    camera: OrbitCamera, x: float, y: float, radius: float
+) -> List[Tuple[float, float]]:
+    """Screen outline of the person's circle (for clicking it)."""
+    projected = camera.project_array(_circle_points(x, y, radius))
+    if projected is None:
+        return []
+    return _convex_hull(projected[0].tolist())
+
+
+def _draw_player(screen: pygame.Surface, camera: OrbitCamera, view: PlayerView) -> None:
+    """Translucent disc with an outline and a line showing where it faces."""
+    projected = camera.project_array(_circle_points(view.x, view.y, view.radius))
+    if projected is None:
+        return
+    outline = [(round(px), round(py)) for px, py in projected[0].tolist()]
+    _draw_translucent(screen, view.color, _PLAYER_ALPHA, outline)
+    pygame.draw.polygon(screen, view.color, outline, 2)
+    tip = (
+        view.x + cos(view.yaw) * view.radius * 1.6,
+        view.y + sin(view.yaw) * view.radius * 1.6,
+        0.005,
+    )
+    line = camera.project_array(np.array([(view.x, view.y, 0.005), tip]))
+    if line is not None:
+        start, end = line[0].tolist()
+        pygame.draw.line(screen, view.color, start, end, 3)
 
 
 def _draw_footprint(

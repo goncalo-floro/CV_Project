@@ -7,6 +7,9 @@ card) or an existing piece being *moved* (started by clicking it in the
 room). While dragging, the piece follows the floor point under the mouse
 and is drawn red when it cannot be dropped there; dropping it on an
 invalid spot cancels the drag (a moved piece goes back where it was).
+
+The person (the room's :class:`Player`, a yellow circle) is dragged the
+same way, but it is never selected, rotated or deleted.
 """
 
 from __future__ import annotations
@@ -18,7 +21,14 @@ from typing import TYPE_CHECKING, List, Optional, Tuple
 import pygame
 
 from .camera import OrbitCamera
-from .room_view import FurnitureView, item_depth, point_in_hull, screen_hull
+from .room_view import (
+    FurnitureView,
+    PlayerView,
+    item_depth,
+    player_hull,
+    point_in_hull,
+    screen_hull,
+)
 
 if __package__ and __package__.startswith("src."):
     from ..scene.furniture import FurnitureLayout, PlacedFurniture
@@ -33,6 +43,7 @@ if TYPE_CHECKING:
 ROTATION_STEP = radians(15)  # Q / E
 
 SELECTED_COLOR = (238, 190, 92)  # yellow, same as the floor outline
+PLAYER_COLOR = (250, 210, 60)  # the person's circle
 VALID_COLOR = (90, 200, 120)  # green footprint: can be dropped here
 INVALID_COLOR = (225, 60, 60)  # red piece and footprint: collision
 
@@ -61,6 +72,17 @@ class _Drag:
     valid: bool = False
 
 
+@dataclass
+class _PlayerDrag:
+    """The person following the mouse (same meaning as in :class:`_Drag`)."""
+
+    x: float
+    y: float
+    offset: Tuple[float, float]
+    visible: bool = True
+    valid: bool = True
+
+
 class FurnitureEditor:
     """Furniture of the current room plus the selection / drag state."""
 
@@ -68,16 +90,19 @@ class FurnitureEditor:
         self.layout: Optional[FurnitureLayout] = None
         self.selected: Optional[PlacedFurniture] = None
         self._drag: Optional[_Drag] = None
+        self._player_drag: Optional[_PlayerDrag] = None
 
     def set_room(self, room: Optional[RoomPlan]) -> None:
-        """Start an empty layout for a newly loaded room."""
+        """Start an empty layout for a newly loaded room (the person is put
+        in its starting spot, see :meth:`FurnitureLayout.spawn_player`)."""
         self.layout = FurnitureLayout(room) if room is not None else None
         self.selected = None
         self._drag = None
+        self._player_drag = None
 
     @property
     def dragging(self) -> bool:
-        return self._drag is not None
+        return self._drag is not None or self._player_drag is not None
 
     # --- Mouse -------------------------------------------------------------
 
@@ -91,10 +116,20 @@ class FurnitureEditor:
     def press(self, pos: Tuple[int, int], camera: OrbitCamera) -> bool:
         """Left click in the room view.
 
-        Clicking a piece selects it (replacing any other selection) and
-        starts moving it; returns ``True``. Clicking anywhere else clears
-        the selection and returns ``False`` (the click then pans the view).
+        Clicking the person starts moving it. Clicking a piece selects it
+        (replacing any other selection) and starts moving it. Both return
+        ``True``. Clicking anywhere else clears the selection and returns
+        ``False`` (the click then pans the view).
         """
+        player = self.layout.player if self.layout is not None else None
+        if player is not None and point_in_hull(
+            pos, player_hull(camera, player.x, player.y, player.radius)
+        ):
+            self.selected = None
+            floor = camera.screen_to_floor(pos)
+            offset = (player.x - floor[0], player.y - floor[1]) if floor else (0.0, 0.0)
+            self._player_drag = _PlayerDrag(player.x, player.y, offset)
+            return True
         item = self.item_at(pos, camera)
         self.selected = item
         if item is None:
@@ -110,7 +145,7 @@ class FurnitureEditor:
         self, pos: Tuple[int, int], room_area: pygame.Rect, camera: OrbitCamera
     ) -> None:
         """Mouse moved while dragging: follow the floor point under it."""
-        drag = self._drag
+        drag = self._drag or self._player_drag
         if drag is None:
             return
         floor = camera.screen_to_floor(pos) if room_area.collidepoint(pos) else None
@@ -124,9 +159,16 @@ class FurnitureEditor:
         """Drop the piece being dragged without placing it (e.g. when the
         view switches to first person); a moved piece stays where it was."""
         self._drag = None
+        self._player_drag = None
 
     def release(self) -> None:
         """Mouse button released: drop the piece if the spot is valid."""
+        player_drag, self._player_drag = self._player_drag, None
+        if player_drag is not None and self.layout is not None:
+            if player_drag.visible and player_drag.valid:
+                self.layout.player.x = player_drag.x
+                self.layout.player.y = player_drag.y
+            return
         drag, self._drag = self._drag, None
         if drag is None or self.layout is None:
             return
@@ -165,6 +207,8 @@ class FurnitureEditor:
         even when some angles in between are blocked. Returns whether
         something rotated.
         """
+        if self._player_drag is not None:
+            return False  # the person is turned in first person, not here
         if self._drag is not None:
             self._drag.rotation = (self._drag.rotation + steps * ROTATION_STEP) % tau
             self._update_validity()
@@ -213,7 +257,28 @@ class FurnitureEditor:
                 )
         return views
 
+    def player_view(self) -> Optional[PlayerView]:
+        """How to draw the person: where it is (or is being dragged to)."""
+        if self.layout is None:
+            return None
+        player = self.layout.player
+        drag = self._player_drag
+        if drag is None:
+            return PlayerView(player.x, player.y, player.yaw, player.radius, PLAYER_COLOR)
+        if not drag.visible:
+            return None
+        color = PLAYER_COLOR if drag.valid else INVALID_COLOR
+        return PlayerView(drag.x, drag.y, player.yaw, player.radius, color)
+
     def _update_validity(self) -> None:
+        if self._player_drag is not None:
+            drag = self._player_drag
+            drag.valid = (
+                drag.visible
+                and self.layout is not None
+                and self.layout.can_stand(drag.x, drag.y, self.layout.player.radius)
+            )
+            return
         drag = self._drag
         drag.valid = (
             drag.visible

@@ -1,19 +1,21 @@
 """Side panel shown in first-person mode: the stages of the render pipeline.
 
 Each pass of ``rendering.pipeline.RenderPipeline`` is listed in order with
-its state ("por implementar" for the placeholders) and the time it took in
-the last frame. While no pass produces an image, a note says the view is
-the Pygame preview.
+an on / off switch (click the row to toggle it), its state ("por
+implementar" for the placeholders, "desligada" when switched off) and,
+once implemented, the time it took in the last frame. While no pass
+produces an image, a note says the view is the Pygame preview.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, List, Optional, Tuple
 
 import pygame
 
 from .sidebar import (
     CARD_COLOR,
+    CARD_HOVER_COLOR,
     SELECTED_COLOR,
     SIDEBAR_COLOR,
     SUBTITLE_COLOR,
@@ -24,18 +26,26 @@ if TYPE_CHECKING:
     from src.rendering.pipeline import RenderPipeline
 
 
-DONE_COLOR = (90, 200, 120)
+ON_COLOR = (90, 200, 120)
+OFF_COLOR = (82, 94, 114)
+DISABLED_TEXT_COLOR = (120, 130, 146)
 _PADDING = 12
 _ROW_HEIGHT = 46
+_SWITCH_SIZE = (30, 16)
 
 
 class PipelinePanel:
-    """Draws the list of pipeline passes."""
+    """Draws the list of pipeline passes and remembers where each row is."""
 
     def __init__(self) -> None:
         self.title_font = pygame.font.Font(None, 24)
         self.body_font = pygame.font.Font(None, 19)
         self.small_font = pygame.font.Font(None, 16)
+        self._rows: List[Tuple[pygame.Rect, int]] = []  # (row, pass index)
+
+    def pass_at(self, pos: Tuple[int, int]) -> Optional[int]:
+        """Index of the pass whose row is under ``pos``, if any."""
+        return next((index for rect, index in self._rows if rect.collidepoint(pos)), None)
 
     def draw(
         self, screen: pygame.Surface, rect: pygame.Rect, pipeline: RenderPipeline
@@ -47,28 +57,52 @@ class PipelinePanel:
             self.title_font.render("Pipeline", True, TEXT_COLOR), (left, rect.top + 14)
         )
 
+        reports = {report.name: report for report in pipeline.last_reports}
+        mouse = pygame.mouse.get_pos()
         top = rect.top + 42
-        for number, report in enumerate(pipeline.last_reports, start=1):
+        self._rows = []
+        for index, render_pass in enumerate(pipeline.passes):
             row = pygame.Rect(left, top, width, _ROW_HEIGHT - 6)
-            pygame.draw.rect(screen, CARD_COLOR, row, border_radius=6)
+            self._rows.append((row, index))
+            hovered = row.collidepoint(mouse)
+            pygame.draw.rect(
+                screen, CARD_HOVER_COLOR if hovered else CARD_COLOR, row, border_radius=6
+            )
+            enabled = render_pass.enabled
             screen.blit(
                 self.body_font.render(
-                    "{}. {}".format(number, report.name), True, TEXT_COLOR
+                    "{}. {}".format(index + 1, render_pass.name),
+                    True,
+                    TEXT_COLOR if enabled else DISABLED_TEXT_COLOR,
                 ),
                 (row.left + 8, row.top + 6),
             )
-            if report.implemented:
-                state, color = "{:.1f} ms".format(report.milliseconds), DONE_COLOR
-            else:
+            if not enabled:
+                state, color = "desligada", DISABLED_TEXT_COLOR
+            elif not render_pass.implemented:
                 state, color = "por implementar", SELECTED_COLOR
+            else:
+                report = reports.get(render_pass.name)
+                milliseconds = report.milliseconds if report else 0.0
+                state, color = "{:.1f} ms".format(milliseconds), ON_COLOR
             screen.blit(
                 self.small_font.render(state, True, color), (row.left + 8, row.top + 23)
             )
+            self._draw_switch(screen, row, enabled)
             top += _ROW_HEIGHT
 
-        if not any(report.implemented for report in pipeline.last_reports):
+        if not any(p.enabled and p.implemented for p in pipeline.passes):
             for line in ("Imagem atual: pré-visualização", "(Pygame), sem a pipeline."):
                 screen.blit(
                     self.small_font.render(line, True, SUBTITLE_COLOR), (left, top + 4)
                 )
                 top += 16
+
+    def _draw_switch(self, screen: pygame.Surface, row: pygame.Rect, on: bool) -> None:
+        """Small on / off switch at the right of a row (knob right = on)."""
+        width, height = _SWITCH_SIZE
+        track = pygame.Rect(row.right - width - 8, row.centery - height // 2, width, height)
+        pygame.draw.rect(screen, ON_COLOR if on else OFF_COLOR, track, border_radius=height // 2)
+        radius = height // 2 - 2
+        knob_x = track.right - radius - 3 if on else track.left + radius + 3
+        pygame.draw.circle(screen, TEXT_COLOR, (knob_x, track.centery), radius)

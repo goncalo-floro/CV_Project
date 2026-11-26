@@ -16,9 +16,11 @@ The plan (see the project presentation) is a deferred renderer:
 None of the passes is implemented yet: :meth:`RenderPass.run` does nothing
 and returns ``None``. Each pass can be switched off (``enabled``), e.g. to
 compare the image with and without shadows: a disabled pass is skipped and
-the next one receives the previous output unchanged. The pipeline still runs every frame in first-person
-mode, so the structure is in place; while it produces no image, the view
-falls back to the Pygame preview renderer (``ui.room_view``).
+the next one receives the previous output unchanged.
+
+The pipeline runs every frame in first-person mode, so the structure is in
+place; while it produces no image, the view falls back to the Pygame
+preview renderer (``ui.room_view``).
 """
 
 from __future__ import annotations

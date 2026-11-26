@@ -234,8 +234,12 @@ def run() -> None:
                             walker.enter(editor.layout)
                         continue
                     if first_person:
-                        # Dragging in the view looks around.
-                        if layout.room_area.collidepoint(event.pos):
+                        # A pipeline row switches that pass on / off;
+                        # dragging in the view looks around.
+                        pass_index = window.pipeline_panel.pass_at(event.pos)
+                        if pass_index is not None:
+                            pipeline.toggle(pass_index)
+                        elif layout.room_area.collidepoint(event.pos):
                             drag_mode = "look"
                         continue
                     if layout.open_button.collidepoint(event.pos):  # "Abrir projeto"

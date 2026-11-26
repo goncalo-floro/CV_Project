@@ -148,4 +148,6 @@ desliza ao longo deles.
 Em cada frame corre a pipeline de [src/rendering/pipeline.py](src/rendering/pipeline.py)
 (Shadow maps → G-buffer → PBR shading → Lux map). Por agora as fases são
 *placeholders*: não produzem imagem, e a vista mostra a pré-visualização feita
-com Pygame. O painel à direita lista as fases e o estado de cada uma.
+com Pygame. O painel à direita lista as fases e o estado de cada uma; clicar
+numa fase liga-a ou desliga-a (uma fase desligada é saltada e a seguinte recebe
+o resultado da anterior).

@@ -91,9 +91,9 @@ class FurnitureEditor:
     def press(self, pos: Tuple[int, int], camera: OrbitCamera) -> bool:
         """Left click in the room view.
 
-        Clicking a piece selects it and starts moving it; returns ``True``.
-        Clicking anywhere else clears the selection and returns ``False``
-        (the click is then used to pan the view).
+        Clicking a piece selects it (replacing any other selection) and
+        starts moving it; returns ``True``. Clicking anywhere else clears
+        the selection and returns ``False`` (the click then pans the view).
         """
         item = self.item_at(pos, camera)
         self.selected = item
@@ -182,17 +182,6 @@ class FurnitureEditor:
         self.layout.remove(self.selected)
         self.selected = None
         return True
-
-    def cancel(self) -> bool:
-        """Esc: cancel the drag, or else clear the selection. Returns whether
-        there was anything to cancel."""
-        if self._drag is not None:
-            self._drag = None
-            return True
-        if self.selected is not None:
-            self.selected = None
-            return True
-        return False
 
     # --- Drawing -----------------------------------------------------------
 

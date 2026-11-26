@@ -42,7 +42,7 @@ ERROR_COLOR = (120, 45, 50)
 WARNING_COLOR = (112, 84, 28)
 # The window lists at most this many warnings; the console has them all.
 MAX_WARNINGS_SHOWN = 4
-SIDEBAR_WIDTH = 270
+SIDEBAR_WIDTH = 230
 
 
 @dataclass
@@ -61,10 +61,10 @@ class MainWindow:
 
     def __init__(self, sidebar: Sidebar) -> None:
         # ``Font(None, size)`` uses Pygame's built-in default font.
-        self.title_font = pygame.font.Font(None, 40)
-        self.body_font = pygame.font.Font(None, 24)
-        self.small_font = pygame.font.Font(None, 19)
-        self.error_font = pygame.font.Font(None, 21)
+        self.title_font = pygame.font.Font(None, 30)
+        self.body_font = pygame.font.Font(None, 20)
+        self.small_font = pygame.font.Font(None, 16)
+        self.error_font = pygame.font.Font(None, 19)
         self.sidebar = sidebar
         # Walls in front of the camera cut low (toggled with C).
         self.cut_walls = True
@@ -77,18 +77,18 @@ class MainWindow:
         ``max(1, ...)`` keeps the sizes valid when the window is tiny.
         """
         width, height = size
-        exit_rect = pygame.Rect(max(16, width - 104), 20, 80, 44)
-        open_rect = pygame.Rect(max(16, exit_rect.left - 172), 20, 160, 44)
+        exit_rect = pygame.Rect(max(16, width - 88), 16, 64, 32)
+        open_rect = pygame.Rect(max(16, exit_rect.left - 132), 16, 120, 32)
         panel = pygame.Rect(
-            28, 102, max(1, width - 56 - SIDEBAR_WIDTH - 16), max(1, height - 126)
+            24, 64, max(1, width - 48 - SIDEBAR_WIDTH - 12), max(1, height - 80)
         )
-        sidebar = pygame.Rect(panel.right + 16, 102, SIDEBAR_WIDTH, panel.height)
+        sidebar = pygame.Rect(panel.right + 12, 64, SIDEBAR_WIDTH, panel.height)
         # The 3D view sits between the summary line and the controls line.
         room_area = pygame.Rect(
-            panel.left + 20,
-            panel.top + 54,
-            max(0, panel.width - 40),
-            max(0, panel.height - 92),
+            panel.left + 12,
+            panel.top + 34,
+            max(0, panel.width - 24),
+            max(0, panel.height - 62),
         )
         return WindowLayout(open_rect, exit_rect, panel, room_area, sidebar)
 
@@ -116,13 +116,11 @@ class MainWindow:
         layout = self.layout(screen.get_size())
         # Header.
         screen.fill(BACKGROUND_COLOR)
-        screen.blit(
-            self.title_font.render("Interior Design Simulator", True, TEXT_COLOR),
-            (28, 20),
-        )
+        title = self.title_font.render("Interior Design Simulator", True, TEXT_COLOR)
+        screen.blit(title, (24, 21))
         screen.blit(
             self.body_font.render(current_path.name, True, SUBTITLE_COLOR),
-            (30, 66),
+            (24 + title.get_width() + 16, 25),
         )
         self._draw_button(
             screen, layout.open_button, "Abrir projeto", BUTTON_COLOR, BUTTON_HOVER_COLOR
@@ -158,13 +156,12 @@ class MainWindow:
         self.sidebar.draw(screen, layout.sidebar, editor.selected)
 
         controls = (
-            "Esquerdo: mover a vista ou um móvel  |  Direito: orbitar  |  "
-            "Roda: zoom  |  R: repor vista  |  C: cortar paredes  |  "
-            "Q/E: rodar  |  Delete: apagar  |  Esc: cancelar/desselecionar"
+            "Direito: orbitar   Roda: zoom   R: repor vista   "
+            "C: paredes   Q/E: rodar   Delete: apagar"
         )
         screen.blit(
             self.small_font.render(controls, True, SUBTITLE_COLOR),
-            (panel.left + 20, panel.bottom - 26),
+            (panel.left + 14, panel.bottom - 20),
         )
 
         # Message boxes are stacked upwards from the bottom of the window:
@@ -202,24 +199,14 @@ class MainWindow:
         panel: pygame.Rect,
         room: RoomPlan,
     ) -> None:
-        """Draw the summary line (sizes, area, counts) at the top of the panel."""
+        """Draw the summary line (size, area, ceiling height) at the top of the panel."""
         min_x, min_y, max_x, max_y = room.bounds
-        summary = (
-            "Dimensões: {:.2f} x {:.2f} m   |   Área: {:.2f} m²"
-            "   |   Pé-direito: {:.2f} m   |   Paredes: {:.2f} m"
-            "   |   Portas: {}   |   Janelas: {}"
-        ).format(
-            max_x - min_x,
-            max_y - min_y,
-            room.area_m2,
-            room.wall_height,
-            room.wall_thickness,
-            len(room.doors),
-            len(room.windows),
+        summary = "{:.2f} x {:.2f} m    {:.2f} m²    pé-direito {:.2f} m".format(
+            max_x - min_x, max_y - min_y, room.area_m2, room.wall_height
         )
         screen.blit(
             self.body_font.render(summary, True, TEXT_COLOR),
-            (panel.left + 20, panel.top + 16),
+            (panel.left + 14, panel.top + 12),
         )
 
     def _draw_box(

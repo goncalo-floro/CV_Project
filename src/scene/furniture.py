@@ -152,7 +152,7 @@ def _inside_polygon(box: _Polygon, outline: _Polygon) -> bool:
     edge (in a concave room the corners can all be inside while a wall
     corner pokes into the box).
     """
-    if not all(_point_in_polygon(point, outline) for point in box):
+    if not all(point_in_polygon(point, outline) for point in box):
         return False
     box_edges = list(zip(box, np.roll(box, -1, axis=0)))
     outline_edges = list(zip(outline, np.roll(outline, -1, axis=0)))
@@ -165,7 +165,7 @@ def _inside_polygon(box: _Polygon, outline: _Polygon) -> bool:
     return not any(_point_in_convex(point, box) for point in outline)
 
 
-def _point_in_polygon(point: Sequence[float], polygon: _Polygon) -> bool:
+def point_in_polygon(point: Sequence[float], polygon: _Polygon) -> bool:
     """Even-odd ray casting test (a ray towards +x counts edge crossings)."""
     x, y = point
     inside = False

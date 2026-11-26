@@ -28,6 +28,12 @@ from .main_window import MainWindow
 from .sidebar import Sidebar
 
 
+# Holding Q / E keeps rotating: first repeat after this delay, then one
+# 15-degree step every interval (milliseconds).
+ROTATE_REPEAT_DELAY = 350
+ROTATE_REPEAT_INTERVAL = 80
+_ROTATE_KEYS = {pygame.K_q: -1, pygame.K_e: 1}
+
 # Room shown when the application starts: <project>/files/sala_simples.dxf.
 DEFAULT_ROOM_PATH = (
     Path(__file__).resolve().parents[2] / "files" / "sala_simples.dxf"
@@ -79,8 +85,8 @@ def run() -> None:
 
     Furniture: drag a card from the sidebar into the room to place a piece;
     click a piece to select it and drag it to move it; ``Q`` / ``E``
-    rotate it and ``Delete`` (or the sidebar button) removes it. ``Esc``
-    cancels a drag or clears the selection.
+    rotate it and ``Delete`` (or the sidebar button) removes it. Clicking
+    another piece selects it; clicking empty space clears the selection.
     """
     pygame.init()
     try:
@@ -117,6 +123,8 @@ def run() -> None:
         # "pan" while the left button pans, "furniture" while it drags a
         # piece, "orbit" while the right one is held, None otherwise.
         drag_mode = None
+        # While Q or E is held: (direction, time of the next repeat in ms).
+        rotate_hold = None
 
         # --- Main loop: handle events, then redraw ------------------------
         while running:
@@ -145,11 +153,6 @@ def run() -> None:
                 elif event.type == pygame.QUIT:
                     running = False
 
-                # Esc: cancel the furniture drag or clear the selection.
-                elif event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
-                    if editor.cancel():
-                        drag_mode = None
-
                 # R: put the camera back in its initial position.
                 elif event.type == pygame.KEYDOWN and event.key == pygame.K_r:
                     camera.reset()
@@ -158,11 +161,18 @@ def run() -> None:
                 elif event.type == pygame.KEYDOWN and event.key == pygame.K_c:
                     window.cut_walls = not window.cut_walls
 
-                # Q / E: rotate the selected (or dragged) piece; Delete: remove it.
-                elif event.type == pygame.KEYDOWN and event.key == pygame.K_q:
-                    editor.rotate(-1)
-                elif event.type == pygame.KEYDOWN and event.key == pygame.K_e:
-                    editor.rotate(1)
+                # Q / E: rotate the selected (or dragged) piece, and keep
+                # rotating while the key is held (see below); Delete: remove it.
+                elif event.type == pygame.KEYDOWN and event.key in _ROTATE_KEYS:
+                    direction = _ROTATE_KEYS[event.key]
+                    editor.rotate(direction)
+                    rotate_hold = (
+                        direction,
+                        pygame.time.get_ticks() + ROTATE_REPEAT_DELAY,
+                    )
+                elif event.type == pygame.KEYUP and event.key in _ROTATE_KEYS:
+                    if rotate_hold and rotate_hold[0] == _ROTATE_KEYS[event.key]:
+                        rotate_hold = None
                 elif event.type == pygame.KEYDOWN and event.key in (
                     pygame.K_DELETE,
                     pygame.K_BACKSPACE,
@@ -250,6 +260,14 @@ def run() -> None:
                         window.sidebar.scroll_by(event.y)  # scroll the catalogue
                     else:
                         camera.zoom_by(event.y)
+
+            # Q / E held down: one more step each time the interval passes.
+            if rotate_hold is not None:
+                direction, next_repeat = rotate_hold
+                now = pygame.time.get_ticks()
+                if now >= next_repeat:
+                    editor.rotate(direction)
+                    rotate_hold = (direction, now + ROTATE_REPEAT_INTERVAL)
 
             # Redraw everything from scratch every frame.
             window.draw(

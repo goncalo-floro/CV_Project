@@ -113,11 +113,11 @@ A barra lateral mostra os objetos de [models/catalog.json](models/catalog.json).
 | Ação | Como |
 |------|------|
 | Colocar | Arrastar um cartão da barra lateral para a sala |
-| Selecionar | Clicar no móvel (caixa amarela) |
+| Selecionar | Clicar no móvel (caixa amarela); clicar noutro móvel seleciona esse |
 | Mover | Arrastar o móvel selecionado |
 | Rodar | `Q` / `E` (15°); ângulos onde o móvel colidiria são saltados, por isso dá a volta completa |
 | Apagar | `Delete`, ou o botão "Apagar" |
-| Cancelar | `Esc` cancela o arrasto ou tira a seleção (para sair, botão "Sair") |
+| Desselecionar | Clicar num sítio vazio |
 | Cortar paredes | `C` alterna as paredes viradas para a câmara entre 0.30 m e a altura total |
 
 Cada móvel tem uma **caixa de colisão**: a caixa envolvente do modelo, rodada

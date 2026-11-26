@@ -24,7 +24,7 @@ The room is drawn with Pygame's 2D primitives (polygons and lines), so the
 from __future__ import annotations
 
 from dataclasses import replace
-from math import ceil, cos, floor, pi, sin
+from math import ceil, cos, floor, pi, sin, tan
 from typing import TYPE_CHECKING, Callable, List, Optional, Sequence, Tuple
 
 import glm
@@ -37,10 +37,10 @@ from .camera import OrbitCamera, Point3D, ScreenPoint
 # Works both as ``python src/main.py`` and as ``python -m src.main``.
 if __package__ and __package__.startswith("src."):
     from ..room_input import DOOR
-    from ..scene.furniture import PlacedFurniture
+    from ..scene.furniture import PlacedFurniture, point_in_polygon
 else:
     from room_input import DOOR
-    from scene.furniture import PlacedFurniture
+    from scene.furniture import PlacedFurniture, point_in_polygon
 
 # Only needed for the type hints, so not imported at run time.
 if TYPE_CHECKING:
@@ -62,8 +62,9 @@ GLASS_ALPHA = 85  # glass opacity, 0 (invisible) - 255 (opaque)
 
 GRID_SPACING = 1.0  # distance between floor grid lines, in metres
 CUT_WALL_HEIGHT = 0.3  # height of the walls cut away in front of the camera
-# A wall is cut when its interior normal points this much along the view.
-_CUT_ALIGNMENT = 0.1
+# A wall can stay full height only if its interior normal points at least
+# this much towards the camera (cosine of the angle, horizontally).
+_FACING_CAMERA = 0.3
 # Walls are split into narrow vertical strips so that the painter's
 # algorithm (sorting faces by depth) stays correct in concave rooms.
 _STRIP_WIDTH = 0.5
@@ -113,8 +114,14 @@ class _Panel:
         edge_width: int = 2,
         alpha: Optional[int] = None,
         normal: Optional[Point3D] = None,
+        lit_as: Optional[Point3D] = None,
+        depth_bias: float = 0.0,
     ) -> None:
         self.corners = list(corners)
+        # Normal used for the shading instead of the face's own one.
+        self.lit_as = lit_as
+        # Metres moved towards the camera when sorting (breaks ties).
+        self.depth_bias = depth_bias
         self.color = color
         self.edges = list(edges)
         self.edge_color = edge_color
@@ -146,10 +153,23 @@ class _Panel:
         screen: pygame.Surface,
         screen_points: List[ScreenPoint],
         world_points: List[Point3D],
+        clip: Optional[List[Tuple[int, int]]] = None,
     ) -> None:
-        """Fill the polygon (shaded or translucent) and draw its edges."""
+        """Fill the polygon (shaded or translucent) and draw its edges.
+
+        With ``clip`` (a convex screen polygon), only the part inside it
+        is drawn.
+        """
         vertices = [screen_points[index][:2] for index in self.corners]
-        if self.alpha is None:
+        if clip is not None:
+            vertices = _clip_polygon(vertices, clip)
+        if len(vertices) < 3:
+            pass  # clipped away entirely; edges are clipped below as well
+        elif self.alpha is None and self.lit_as is not None:
+            brightness = 0.48 + 0.52 * abs(glm.dot(glm.dvec3(self.lit_as), _LIGHT_DIRECTION))
+            color = tuple(round(channel * brightness) for channel in self.color)
+            pygame.draw.polygon(screen, color, vertices)
+        elif self.alpha is None:
             color = _shade_face(
                 self.color, [world_points[index] for index in self.corners]
             )
@@ -157,13 +177,133 @@ class _Panel:
         else:
             _draw_translucent(screen, self.color, self.alpha, vertices)
         for first, second in self.edges:
-            pygame.draw.line(
-                screen,
-                self.edge_color,
-                screen_points[first][:2],
-                screen_points[second][:2],
-                self.edge_width,
-            )
+            start, end = screen_points[first][:2], screen_points[second][:2]
+            if clip is not None:
+                segment = _clip_segment(start, end, clip)
+                if segment is None:
+                    continue
+                start, end = segment
+            pygame.draw.line(screen, self.edge_color, start, end, self.edge_width)
+
+
+class _OpeningGroup:
+    """The inside of one door / window hole, drawn as a single unit.
+
+    The reveals (the faces of the hole through the wall thickness) are
+    split at mid-thickness, where the glass is. Drawn in this order, from
+    the camera's point of view: the far half of the reveals, the glass and
+    its frame, the near half. Everything is clipped to the outline of the
+    hole on the wall face that looks at the camera: the inside of the hole
+    can only be seen through that opening, so anything outside it (a frame
+    corner, a reveal edge) would be "inside the wall".
+
+    Sorting these pieces one by one with the rest of the scene does not
+    work on walls seen at an angle: the strips of the same wall next to
+    the hole can be nearer or farther than the glass depending on where
+    they are along the wall, and frame lines then show over the wall.
+    """
+
+    def __init__(
+        self,
+        interior_normal: Point3D,
+        inner_halves: List[_Panel],
+        outer_halves: List[_Panel],
+        inner_hole: List[int],
+        outer_hole: List[int],
+        open_top: bool,
+    ) -> None:
+        self.interior_normal = interior_normal
+        self.inner_halves = inner_halves  # interior face -> mid-thickness
+        self.outer_halves = outer_halves  # mid-thickness -> exterior face
+        self.inner_hole = inner_hole  # hole outline on the interior face
+        self.outer_hole = outer_hole  # hole outline on the exterior face
+        # A hole reaching the top of a cut wall is an open notch: it can be
+        # seen from above as well, so it is not clipped.
+        self.open_top = open_top
+        self.pane: Optional[_Panel] = None  # window glass, if any
+
+    def ground_points(self) -> List[int]:
+        return self.inner_hole + self.outer_hole
+
+    def draw(
+        self,
+        screen: pygame.Surface,
+        screen_points: List[ScreenPoint],
+        world_points: List[Point3D],
+        view_direction: glm.dvec3,
+    ) -> None:
+        interior_visible = glm.dot(glm.dvec3(self.interior_normal), view_direction) < 0
+        if interior_visible:
+            near, far, hole = self.inner_halves, self.outer_halves, self.inner_hole
+        else:
+            near, far, hole = self.outer_halves, self.inner_halves, self.outer_hole
+        clip = None if self.open_top else [screen_points[i][:2] for i in hole]
+        parts = far + ([self.pane] if self.pane is not None else []) + near
+        for panel in parts:
+            if panel.faces_camera(view_direction):
+                panel.draw(screen, screen_points, world_points, clip)
+
+
+def _clip_polygon(
+    polygon: List[Tuple[float, float]], clip: List[Tuple[float, float]]
+) -> List[Tuple[int, int]]:
+    """Sutherland-Hodgman: part of ``polygon`` inside the convex ``clip``.
+
+    The polygon is cut by the line of each clip edge in turn, keeping the
+    side where the clip polygon is (works for either winding).
+    """
+    sign = 1.0 if _signed_area(clip) >= 0 else -1.0
+    output = list(polygon)
+    for a, b in zip(clip, clip[1:] + clip[:1]):
+        if not output:
+            break
+
+        def side(p):
+            return sign * ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]))
+
+        current, output = output, []
+        for p, q in zip(current, current[1:] + current[:1]):
+            sp, sq = side(p), side(q)
+            if sp >= 0:
+                output.append(p)
+            if (sp >= 0) != (sq >= 0):
+                t = sp / (sp - sq)
+                output.append((p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])))
+    return [(round(x), round(y)) for x, y in output]
+
+
+def _clip_segment(start, end, clip):
+    """Cyrus-Beck: part of segment ``start``-``end`` inside convex ``clip``,
+    or ``None`` if it is entirely outside."""
+    sign = 1.0 if _signed_area(clip) >= 0 else -1.0
+    t_low, t_high = 0.0, 1.0
+    dx, dy = end[0] - start[0], end[1] - start[1]
+    for a, b in zip(clip, clip[1:] + clip[:1]):
+        # side(p) = sign * cross(b - a, p - a) >= 0 inside; linear in t.
+        ex, ey = b[0] - a[0], b[1] - a[1]
+        at_start = sign * (ex * (start[1] - a[1]) - ey * (start[0] - a[0]))
+        change = sign * (ex * dy - ey * dx)
+        if abs(change) < 1e-12:
+            if at_start < 0:
+                return None  # parallel to this edge and outside it
+            continue
+        t = -at_start / change
+        if change > 0:
+            t_low = max(t_low, t)
+        else:
+            t_high = min(t_high, t)
+        if t_low > t_high:
+            return None
+    return (
+        (round(start[0] + t_low * dx), round(start[1] + t_low * dy)),
+        (round(start[0] + t_high * dx), round(start[1] + t_high * dy)),
+    )
+
+
+def _signed_area(polygon) -> float:
+    return sum(
+        a[0] * b[1] - b[0] * a[1] for a, b in zip(polygon, polygon[1:] + polygon[:1])
+    )
 
 
 def draw_room(
@@ -210,32 +350,34 @@ def draw_room(
             )
         )
 
-    # Cutaway: the walls between the camera and the room (those whose
-    # interior face looks away from the camera) are cut low, so they do
-    # not hide the floor and the furniture.
-    heights = [wall_height] * len(room.walls)
-    if cut_walls:
-        view_direction = camera.view_direction()
-        for index in range(len(room.walls)):
-            nx, ny = room.interior_normal(index)
-            if nx * view_direction.x + ny * view_direction.y > _CUT_ALIGNMENT:
-                heights[index] = min(wall_height, CUT_WALL_HEIGHT)
+    # Cutaway: walls that would hide part of the room are cut low (see
+    # _cut_walls), so they do not cover the floor and the furniture.
+    cut = _cut_walls(room, camera) if cut_walls else [False] * len(room.walls)
+    heights = [
+        min(wall_height, CUT_WALL_HEIGHT) if is_cut else wall_height for is_cut in cut
+    ]
 
     panels: List[_Panel] = []
+    opening_groups: List[_OpeningGroup] = []
     for index, wall in enumerate(room.walls):
         height = heights[index]
         openings = _clip_openings(room.openings_on(index), height)
         normal = room.interior_normal(index)
-        panels.extend(_wall_solid(scene, room, index, openings, height))
-        # Where a cut wall meets a full one, close the end of the full one.
+        wall_panels, groups = _wall_solid(scene, room, index, openings, height)
+        panels.extend(wall_panels)
+        opening_groups.extend(groups)
+        # Where a cut wall meets a full one, close the end of the full one
+        # with a cut section (same colour as the wall tops).
         previous = heights[index - 1]
         if previous != height:
             panels.append(
                 _corner_cap(scene, room, index, min(previous, height), wall_height)
             )
-        for opening in openings:
+        # The door swing is always drawn on the floor; door leaves and glass
+        # only on full walls (on a cut wall they would be stumps 30 cm tall,
+        # so only the gap in the wall shows where the opening is).
+        for opening in room.openings_on(index):
             if opening.kind == DOOR:
-                panels.append(_door_leaf(scene, wall, opening, normal))
                 floor_lines.append(
                     (
                         _door_swing(scene, wall, opening, normal),
@@ -243,10 +385,17 @@ def draw_room(
                         1,
                     )
                 )
+        if cut[index]:
+            continue
+        for position, opening in enumerate(openings):
+            if opening.kind == DOOR:
+                panels.append(_door_leaf(scene, wall, opening, normal))
+                continue
+            pane = _window_pane(scene, wall, opening, normal, room.wall_thickness)
+            if groups:
+                groups[position].pane = pane  # drawn inside its hole
             else:
-                panels.append(
-                    _window_pane(scene, wall, opening, normal, room.wall_thickness)
-                )
+                panels.append(pane)  # paper-thin wall: no hole to draw in
 
     # --- 2. Project every point to the screen ------------------------------
     # The camera orbits around the centre of the room's bounding box,
@@ -286,22 +435,45 @@ def draw_room(
     # Back-face culling: only the sides of the walls facing the camera.
     view_direction = camera.view_direction()
     visible = [panel for panel in panels if panel.faces_camera(view_direction)]
-    # Painter's algorithm: farthest (largest depth) first. Wall panels and
-    # furniture triangles are two lists sorted by depth, merged while drawing.
-    visible.sort(key=lambda panel: panel.depth(screen_points), reverse=True)
-    panel_depths = [panel.depth(screen_points) for panel in visible]
-    triangles = _furniture_triangles(camera, furniture)
-    panel_index = 0
-    for depth, vertices, color, alpha in triangles:
-        while panel_index < len(visible) and panel_depths[panel_index] >= depth:
-            visible[panel_index].draw(screen, screen_points, scene.points)
-            panel_index += 1
-        if alpha >= 255:
-            pygame.draw.polygon(screen, color, vertices)
-        else:
-            _draw_translucent(screen, color, alpha, vertices)
-    for panel in visible[panel_index:]:
-        panel.draw(screen, screen_points, scene.points)
+
+    # Painter's algorithm, farthest first. Everything stands on the floor,
+    # so things are ordered by *where they stand*: the distance of their
+    # floor position along the horizontal viewing direction ("ground
+    # depth"), ignoring height. Sorting by the average depth of the
+    # corners instead lets a tall wall (whose top is close to the camera,
+    # which looks from above) jump in front of a low wall stump or a piece
+    # of furniture that is really in front of it.
+    # Each piece of furniture is one unit at its centre; its own triangles
+    # are then drawn in true depth order.
+    ground = np.array((view_direction.x, view_direction.y))
+    ground /= max(np.linalg.norm(ground), 1e-12)
+    drawables = [
+        (_ground_depth(panel, scene.points, ground), 0, index)
+        for index, panel in enumerate(visible)
+    ]
+    drawables += [
+        (float(view.item.x * ground[0] + view.item.y * ground[1]), 1, index)
+        for index, view in enumerate(furniture)
+    ]
+    drawables += [
+        (_points_ground_depth(group.ground_points(), scene.points, ground), 2, index)
+        for index, group in enumerate(opening_groups)
+    ]
+    drawables.sort(key=lambda entry: entry[0], reverse=True)
+    for _, kind, index in drawables:
+        if kind == 0:
+            visible[index].draw(screen, screen_points, scene.points)
+            continue
+        if kind == 2:
+            opening_groups[index].draw(
+                screen, screen_points, scene.points, view_direction
+            )
+            continue
+        for vertices, color, alpha in _furniture_triangles(camera, furniture[index]):
+            if alpha >= 255:
+                pygame.draw.polygon(screen, color, vertices)
+            else:
+                _draw_translucent(screen, color, alpha, vertices)
 
     # The selected piece's box is drawn last, over everything, so it can be
     # seen even behind a wall.
@@ -334,51 +506,59 @@ class FurnitureView:
         self.box_color = box_color
 
 
+def _ground_depth(
+    panel: _Panel, world_points: List[Point3D], ground: np.ndarray
+) -> float:
+    """Ground depth of a panel: its centre's floor position along ``ground``
+    (the horizontal viewing direction); larger = farther from the camera."""
+    return _points_ground_depth(panel.corners, world_points, ground) - panel.depth_bias
+
+
+def _points_ground_depth(
+    indices: Sequence[int], world_points: List[Point3D], ground: np.ndarray
+) -> float:
+    """Average ground depth of some scene points (see _ground_depth)."""
+    total = 0.0
+    for index in indices:
+        x, y, _ = world_points[index]
+        total += x * ground[0] + y * ground[1]
+    return total / len(indices)
+
+
 def _furniture_triangles(
-    camera: OrbitCamera, furniture: Sequence[FurnitureView]
-) -> List[Tuple[float, List[Tuple[float, float]], _Color, int]]:
-    """Projected, shaded triangles of all the furniture, farthest first.
+    camera: OrbitCamera, view: FurnitureView
+) -> List[Tuple[List[Tuple[float, float]], _Color, int]]:
+    """Projected, shaded triangles of one piece of furniture, farthest first.
 
-    Each entry is ``(depth, screen vertices, colour, alpha)``. Everything
-    is computed with NumPy for all the triangles of a piece at once; only
-    the final list is built in Python, for the drawing loop.
+    Each entry is ``(screen vertices, colour, alpha)``. Everything is
+    computed with NumPy for all the triangles at once; only the final
+    list is built in Python, for the drawing loop.
     """
-    depths, vertices, colors, alphas = [], [], [], []
-    light = np.array(_LIGHT_DIRECTION)
-    for view in furniture:
-        model = view.item.model
-        world = view.item.world_vertices()
-        projected = camera.project_array(world)
-        if projected is None:
-            return []
-        screen_xy, depth = projected
-        faces = model.faces
-        corners = world[faces]  # (M, 3, 3)
-        # Same shading as the walls: ambient + two-sided Lambert term.
-        normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
-        lengths = np.linalg.norm(normals, axis=1)
-        lengths[lengths < 1e-12] = 1.0
-        brightness = 0.48 + 0.52 * np.abs(normals @ light) / lengths
-        color = model.face_colors.astype(np.float64)
-        if view.tint is not None:
-            color = color * 0.35 + np.array(view.tint) * 0.65
-        shaded = np.clip(np.rint(color * brightness[:, None]), 0, 255).astype(int)
-
-        depths.append(depth[faces].mean(axis=1))
-        vertices.append(screen_xy[faces])
-        colors.append(shaded)
-        alphas.append(model.face_alpha)
-    if not depths:
+    model = view.item.model
+    world = view.item.world_vertices()
+    projected = camera.project_array(world)
+    if projected is None:
         return []
+    screen_xy, depth = projected
+    faces = model.faces
+    corners = world[faces]  # (M, 3, 3)
+    # Same shading as the walls: ambient + two-sided Lambert term.
+    normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    lengths = np.linalg.norm(normals, axis=1)
+    lengths[lengths < 1e-12] = 1.0
+    light = np.array(_LIGHT_DIRECTION)
+    brightness = 0.48 + 0.52 * np.abs(normals @ light) / lengths
+    color = model.face_colors.astype(np.float64)
+    if view.tint is not None:
+        color = color * 0.35 + np.array(view.tint) * 0.65
+    shaded = np.clip(np.rint(color * brightness[:, None]), 0, 255).astype(int)
 
-    depth = np.concatenate(depths)
-    order = np.argsort(-depth, kind="stable")
+    order = np.argsort(-depth[faces].mean(axis=1), kind="stable")
     return list(
         zip(
-            depth[order].tolist(),
-            np.concatenate(vertices)[order].tolist(),
-            [tuple(c) for c in np.concatenate(colors)[order].tolist()],
-            np.concatenate(alphas)[order].tolist(),
+            screen_xy[faces][order].tolist(),
+            [tuple(c) for c in shaded[order].tolist()],
+            model.face_alpha[order].tolist(),
         )
     )
 
@@ -546,7 +726,52 @@ def _corner_cap(
         scene.add((*outer, high)),
         scene.add((*inner, high)),
     ]
-    return _Panel(corners, WALL_COLOR, list(zip(corners, corners[1:] + corners[:1])))
+    # Lit like the wall tops (an upward face), not by its own diagonal
+    # orientation, so it reads as the same cut section.
+    return _Panel(
+        corners,
+        WALL_TOP_COLOR,
+        list(zip(corners, corners[1:] + corners[:1])),
+        lit_as=(0.0, 0.0, 1.0),
+    )
+
+
+def _cut_walls(room: RoomPlan, camera: OrbitCamera) -> List[bool]:
+    """Which walls to cut low so that they do not hide the room.
+
+    A wall is kept at full height only if both hold:
+
+    * its interior face clearly looks towards the camera (walls seen from
+      outside or edge-on are cut: edge-on ones would be thin "fins"
+      sticking up between cut walls);
+    * it hides no floor of the room. Seen from the camera, a wall of
+      height ``h`` covers the floor behind it up to ``h / tan(pitch)``
+      metres away; points are sampled in that strip, and if any is inside
+      the room (e.g. the other arm of an L-shaped room), the wall is cut.
+    """
+    view = camera.view_direction()
+    horizontal = np.array((view.x, view.y))
+    length = np.linalg.norm(horizontal)
+    if length < 1e-9:  # looking straight down: nothing is hidden
+        return [False] * len(room.walls)
+    horizontal /= length
+    shadow = room.wall_height / max(tan(camera.pitch), 1e-3)
+    distances = np.arange(room.wall_thickness + 0.05, shadow + 1e-9, 0.2)
+    outline = np.asarray(room.vertices, dtype=np.float64)
+
+    cut = []
+    for index, wall in enumerate(room.walls):
+        normal = np.array(room.interior_normal(index))
+        if normal @ horizontal > -_FACING_CAMERA:
+            cut.append(True)
+            continue
+        hides_room = any(
+            point_in_polygon(np.array(wall.point_at(wall.length * t)) + horizontal * d, outline)
+            for t in (0.1, 0.3, 0.5, 0.7, 0.9)
+            for d in distances
+        )
+        cut.append(hides_room)
+    return cut
 
 
 def _wall_solid(
@@ -555,7 +780,7 @@ def _wall_solid(
     index: int,
     openings: Sequence[Opening],
     height: float,
-) -> List[_Panel]:
+) -> Tuple[List[_Panel], List[_OpeningGroup]]:
     """Interior face, exterior face, top and opening reveals of one wall.
 
     The wall is a solid block ``height`` metres tall between its interior
@@ -583,7 +808,7 @@ def _wall_solid(
         inner, 0.0, wall.length, openings, height, (nx, ny, 0.0)
     )
     if thickness <= _TOLERANCE:
-        return panels  # paper-thin wall: no exterior face, top or reveals
+        return panels, []  # paper-thin wall: no exterior face, top or reveals
 
     # Exterior face: may be longer or shorter than the interior one,
     # depending on the corners (see RoomPlan.outer_range).
@@ -617,50 +842,83 @@ def _wall_solid(
             )
         )
 
-    # Reveals: the faces inside each hole, through the wall thickness.
+    # Reveals: the faces inside each hole, through the wall thickness,
+    # split at mid-thickness (where the glass is) and grouped per opening
+    # (see _OpeningGroup).
+    def across(distance: float, z: float, depth: float) -> int:
+        """Point ``depth`` (0 = interior face, 1 = exterior) into the wall."""
+        x, y = wall.point_at(distance)
+        offset = thickness * depth
+        return scene.add((x - nx * offset, y - ny * offset, z))
+
+    def halves(a, b, color, normal, inner_list, outer_list) -> None:
+        """Two half-panels of the reveal strip between edges ``a`` and ``b``
+        (each a (distance, height) on the faces); the seam is not outlined."""
+        for near, far, target in ((0.0, 0.5, inner_list), (0.5, 1.0, outer_list)):
+            corners = [
+                across(*a, near),
+                across(*b, near),
+                across(*b, far),
+                across(*a, far),
+            ]
+            # The edge on the wall face and the two ends are real edges;
+            # the cut at mid-thickness is not.
+            face_edge = (corners[0], corners[1]) if near == 0.0 else (corners[2], corners[3])
+            target.append(
+                _Panel(
+                    corners,
+                    color,
+                    [face_edge, (corners[1], corners[2]), (corners[3], corners[0])],
+                    normal=normal,
+                )
+            )
+
+    groups: List[_OpeningGroup] = []
     for opening in openings:
         sill, top = opening.sill, opening.top
+        inner_halves: List[_Panel] = []
+        outer_halves: List[_Panel] = []
         # Left and right sides of the hole; their normals point into the
         # hole (+direction at the start, -direction at the end).
         for distance, sign in ((opening.start, 1.0), (opening.end, -1.0)):
-            corners = [
-                inner(distance, sill),
-                outer(distance, sill),
-                outer(distance, top),
-                inner(distance, top),
-            ]
-            panels.append(
-                _Panel(
-                    corners,
-                    WALL_COLOR,
-                    list(zip(corners, corners[1:] + corners[:1])),
-                    normal=(dx * sign, dy * sign, 0.0),
-                )
+            halves(
+                (distance, sill),
+                (distance, top),
+                WALL_COLOR,
+                (dx * sign, dy * sign, 0.0),
+                inner_halves,
+                outer_halves,
             )
         # Bottom (sill, facing up) and top (lintel, facing down) of the
         # hole. A door's bottom is at floor level, so it gets the floor
         # colour. A hole reaching the top of a cut wall has no lintel.
+        open_top = top >= height - _TOLERANCE
         for z, up, color in (
             (sill, 1.0, FLOOR_COLOR if sill <= _TOLERANCE else WALL_COLOR),
             (top, -1.0, WALL_COLOR),
         ):
-            if up < 0 and top >= height - _TOLERANCE:
+            if up < 0 and open_top:
                 continue
-            corners = [
-                inner(opening.start, z),
-                inner(opening.end, z),
-                outer(opening.end, z),
-                outer(opening.start, z),
-            ]
-            panels.append(
-                _Panel(
-                    corners,
-                    color,
-                    list(zip(corners, corners[1:] + corners[:1])),
-                    normal=(0.0, 0.0, up),
-                )
+            halves(
+                (opening.start, z),
+                (opening.end, z),
+                color,
+                (0.0, 0.0, up),
+                inner_halves,
+                outer_halves,
             )
-    return panels
+        hole = [(opening.start, sill), (opening.end, sill), (opening.end, top), (opening.start, top)]
+        groups.append(
+            _OpeningGroup(
+                (nx, ny, 0.0),
+                inner_halves,
+                outer_halves,
+                [across(d, z, 0.0) for d, z in hole],
+                [across(d, z, 1.0) for d, z in hole],
+                open_top,
+            )
+        )
+    return panels, groups
 
 
 def _face_panels(

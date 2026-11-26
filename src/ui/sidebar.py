@@ -1,11 +1,12 @@
 """Sidebar with the furniture catalogue and the selected piece's actions.
 
 Top part: one card per catalogue model (thumbnail, name and size). A card
-is dragged into the room to place a new piece of that model. The list
-scrolls with the mouse wheel when it does not fit.
+is dragged into the room to place a new piece of that model. When the
+cards do not fit, the list scrolls with the mouse wheel and a thin
+scrollbar on the right shows where in the list you are.
 
-Bottom part (only while a piece is selected): its name, position and
-rotation, and the button to delete it (rotating is done with Q / E).
+Bottom part (only while a piece is selected): its name, its rotation
+in degrees and the button to delete it.
 """
 
 from __future__ import annotations
@@ -30,11 +31,15 @@ SUBTITLE_COLOR = (165, 176, 191)
 DELETE_COLOR = (150, 57, 62)
 DELETE_HOVER_COLOR = (185, 71, 77)
 SELECTED_COLOR = (238, 190, 92)
+SCROLLBAR_COLOR = (82, 94, 114)
 
-CARD_HEIGHT = 76
-THUMBNAIL_SIZE = 64
-_PADDING = 14
-_SELECTION_HEIGHT = 144  # height of the bottom part when a piece is selected
+CARD_HEIGHT = 56
+CARD_GAP = 6
+THUMBNAIL_SIZE = 46
+_PADDING = 12
+_LIST_TOP = 42  # where the card list starts, below the title
+_SCROLLBAR_WIDTH = 4
+_SELECTION_HEIGHT = 74  # height of the bottom part when a piece is selected
 
 
 class Sidebar:
@@ -42,9 +47,9 @@ class Sidebar:
 
     def __init__(self, models: Sequence[FurnitureModel]) -> None:
         self.models = list(models)
-        self.title_font = pygame.font.Font(None, 28)
-        self.body_font = pygame.font.Font(None, 22)
-        self.small_font = pygame.font.Font(None, 19)
+        self.title_font = pygame.font.Font(None, 24)
+        self.body_font = pygame.font.Font(None, 19)
+        self.small_font = pygame.font.Font(None, 16)
         self.scroll = 0  # pixels the card list is scrolled down
         self._thumbnails: Dict[str, pygame.Surface] = {
             model.id: render_thumbnail(model, THUMBNAIL_SIZE) for model in self.models
@@ -67,8 +72,11 @@ class Sidebar:
         return self._delete_rect is not None and self._delete_rect.collidepoint(pos)
 
     def scroll_by(self, steps: int) -> None:
-        """Scroll the card list (wheel up = positive ``steps`` = towards the top)."""
-        self.scroll = max(0, self.scroll - steps * 40)  # clamped again in draw()
+        """Scroll the card list (wheel up = positive ``steps`` = towards the top).
+
+        The upper limit depends on the list height, so it is applied in draw().
+        """
+        self.scroll = max(0, self.scroll - steps * (CARD_HEIGHT + CARD_GAP))
 
     # --- Drawing -----------------------------------------------------------
 
@@ -81,11 +89,7 @@ class Sidebar:
         pygame.draw.rect(screen, SIDEBAR_COLOR, rect, border_radius=12)
         screen.blit(
             self.title_font.render("Mobiliário", True, TEXT_COLOR),
-            (rect.left + _PADDING, rect.top + 16),
-        )
-        screen.blit(
-            self.small_font.render("Arrasta um objeto para a sala", True, SUBTITLE_COLOR),
-            (rect.left + _PADDING, rect.top + 42),
+            (rect.left + _PADDING, rect.top + 14),
         )
 
         bottom = rect.bottom - _PADDING
@@ -100,45 +104,50 @@ class Sidebar:
 
         self._list_rect = pygame.Rect(
             rect.left + _PADDING,
-            rect.top + 66,
+            rect.top + _LIST_TOP,
             rect.width - 2 * _PADDING,
-            max(0, bottom - rect.top - 66),
+            max(0, bottom - rect.top - _LIST_TOP),
         )
         self._draw_cards(screen)
 
     def _draw_cards(self, screen: pygame.Surface) -> None:
         area = self._list_rect
-        step = CARD_HEIGHT + 8
-        content_height = len(self.models) * step - 8
-        self.scroll = max(0, min(self.scroll, content_height - area.height))
+        step = CARD_HEIGHT + CARD_GAP
+        content_height = len(self.models) * step - CARD_GAP
+        overflow = max(0, content_height - area.height)
+        self.scroll = max(0, min(self.scroll, overflow))
         if not self.models:
             screen.blit(
-                self.small_font.render("Sem modelos no catálogo.", True, SUBTITLE_COLOR),
+                self.small_font.render("Catálogo vazio.", True, SUBTITLE_COLOR),
                 area.topleft,
             )
 
+        # Leave room for the scrollbar when the list does not fit.
+        card_width = area.width - (_SCROLLBAR_WIDTH + 4 if overflow else 0)
         mouse = pygame.mouse.get_pos()
         previous_clip = screen.get_clip()
         screen.set_clip(area)
         self._cards = []
         for index, model in enumerate(self.models):
             card = pygame.Rect(
-                area.left, area.top + index * step - self.scroll, area.width, CARD_HEIGHT
+                area.left, area.top + index * step - self.scroll, card_width, CARD_HEIGHT
             )
             if card.bottom < area.top or card.top > area.bottom:
                 continue
             self._cards.append((card, model))
             hovered = card.collidepoint(mouse) and area.collidepoint(mouse)
             pygame.draw.rect(
-                screen, CARD_HOVER_COLOR if hovered else CARD_COLOR, card, border_radius=8
+                screen, CARD_HOVER_COLOR if hovered else CARD_COLOR, card, border_radius=6
             )
             thumbnail = self._thumbnails[model.id]
-            screen.blit(thumbnail, (card.left + 6, card.centery - THUMBNAIL_SIZE // 2))
-            text_left = card.left + THUMBNAIL_SIZE + 16
+            screen.blit(thumbnail, (card.left + 5, card.centery - THUMBNAIL_SIZE // 2))
+            text_left = card.left + THUMBNAIL_SIZE + 12
             text_width = card.right - text_left - 6
             screen.blit(
-                self.body_font.render(_fit(self.body_font, model.name, text_width), True, TEXT_COLOR),
-                (text_left, card.top + 18),
+                self.body_font.render(
+                    _fit(self.body_font, model.name, text_width), True, TEXT_COLOR
+                ),
+                (text_left, card.top + 13),
             )
             width, depth, height = model.size
             screen.blit(
@@ -147,9 +156,23 @@ class Sidebar:
                     True,
                     SUBTITLE_COLOR,
                 ),
-                (text_left, card.top + 42),
+                (text_left, card.top + 32),
             )
         screen.set_clip(previous_clip)
+
+        if overflow:
+            # Thumb size = visible fraction of the list; position = how far
+            # down it is scrolled.
+            thumb_height = max(24, area.height * area.height // content_height)
+            thumb_top = area.top + (area.height - thumb_height) * self.scroll // overflow
+            pygame.draw.rect(
+                screen,
+                SCROLLBAR_COLOR,
+                pygame.Rect(
+                    area.right - _SCROLLBAR_WIDTH, thumb_top, _SCROLLBAR_WIDTH, thumb_height
+                ),
+                border_radius=2,
+            )
 
     def _draw_selection(
         self, screen: pygame.Surface, rect: pygame.Rect, selected: PlacedFurniture
@@ -157,38 +180,25 @@ class Sidebar:
         left = rect.left + _PADDING
         width = rect.width - 2 * _PADDING
         pygame.draw.line(screen, CARD_COLOR, (left, rect.top), (left + width, rect.top), 2)
-        screen.blit(
-            self.small_font.render("Selecionado", True, SELECTED_COLOR),
-            (left, rect.top + 12),
+        # Rotation on the right, the name in the space left of it.
+        angle = self.body_font.render(
+            "{:.0f}°".format(degrees(selected.rotation) % 360), True, SUBTITLE_COLOR
         )
+        screen.blit(angle, (left + width - angle.get_width(), rect.top + 10))
+        name_width = width - angle.get_width() - 8
         screen.blit(
-            self.body_font.render(_fit(self.body_font, selected.model.name, width), True, TEXT_COLOR),
-            (left, rect.top + 32),
-        )
-        screen.blit(
-            self.small_font.render(
-                "x = {:.2f} m   y = {:.2f} m   {:.0f}°".format(
-                    selected.x, selected.y, degrees(selected.rotation) % 360
-                ),
-                True,
-                SUBTITLE_COLOR,
+            self.body_font.render(
+                _fit(self.body_font, selected.model.name, name_width), True, SELECTED_COLOR
             ),
-            (left, rect.top + 56),
+            (left, rect.top + 10),
         )
-
-        screen.blit(
-            self.small_font.render("Q / E: rodar 15°", True, SUBTITLE_COLOR),
-            (left, rect.top + 76),
-        )
-        self._delete_rect = pygame.Rect(left, rect.top + 100, width, 34)
-        self._button(
-            screen, self._delete_rect, "Apagar (Delete)", DELETE_COLOR, DELETE_HOVER_COLOR
-        )
+        self._delete_rect = pygame.Rect(left, rect.top + 32, width, 30)
+        self._button(screen, self._delete_rect, "Apagar", DELETE_COLOR, DELETE_HOVER_COLOR)
 
     def _button(self, screen, rect, label, color, hover_color) -> None:
         hovered = rect.collidepoint(pygame.mouse.get_pos())
-        pygame.draw.rect(screen, hover_color if hovered else color, rect, border_radius=8)
-        image = self.small_font.render(label, True, TEXT_COLOR)
+        pygame.draw.rect(screen, hover_color if hovered else color, rect, border_radius=6)
+        image = self.body_font.render(label, True, TEXT_COLOR)
         screen.blit(image, image.get_rect(center=rect.center))
 
 

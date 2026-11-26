@@ -120,6 +120,11 @@ class FurnitureEditor:
             drag.y = floor[1] + drag.offset[1]
         self._update_validity()
 
+    def cancel_drag(self) -> None:
+        """Drop the piece being dragged without placing it (e.g. when the
+        view switches to first person); a moved piece stays where it was."""
+        self._drag = None
+
     def release(self) -> None:
         """Mouse button released: drop the piece if the spot is valid."""
         drag, self._drag = self._drag, None

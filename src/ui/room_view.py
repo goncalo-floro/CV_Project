@@ -19,6 +19,11 @@ The room is drawn with Pygame's 2D primitives (polygons and lines), so the
    and merged into the same back-to-front order as the wall panels.
    Optionally, the walls in front of the camera are cut low so the
    furniture behind them stays visible.
+
+The same geometry and drawing code serve two cameras through a
+"projector": :func:`draw_room` (orbit camera, orthographic) and
+:func:`draw_room_first_person` (eye height, perspective, with faces cut at
+the near plane when they pass behind the eye).
 """
 
 from __future__ import annotations
@@ -31,7 +36,7 @@ import glm
 import numpy as np
 import pygame
 
-from .camera import OrbitCamera, Point3D, ScreenPoint
+from .camera import OrbitCamera, Point3D
 
 
 # Works both as ``python src/main.py`` and as ``python -m src.main``.
@@ -41,6 +46,8 @@ if __package__ and __package__.startswith("src."):
 else:
     from room_input import DOOR
     from scene.furniture import PlacedFurniture, point_in_polygon
+
+from .first_person import NEAR_PLANE, FirstPersonCamera
 
 # Only needed for the type hints, so not imported at run time.
 if TYPE_CHECKING:
@@ -53,6 +60,7 @@ FLOOR_GRID_COLOR = (82, 102, 122)
 FLOOR_OUTLINE_COLOR = (238, 190, 92)
 WALL_COLOR = (124, 160, 190)
 WALL_TOP_COLOR = (176, 196, 214)
+CEILING_COLOR = (196, 204, 214)  # first-person view only
 EDGE_COLOR = (25, 32, 42)
 DOOR_COLOR = (166, 112, 70)
 DOOR_SWING_COLOR = (196, 160, 118)
@@ -142,16 +150,10 @@ class _Panel:
             or glm.dot(glm.dvec3(self.normal), view_direction) < 0
         )
 
-    def depth(self, screen_points: List[ScreenPoint]) -> float:
-        """Average depth of the corners, used to sort the panels."""
-        return sum(screen_points[index][2] for index in self.corners) / len(
-            self.corners
-        )
-
     def draw(
         self,
         screen: pygame.Surface,
-        screen_points: List[ScreenPoint],
+        projector: _Projector,
         world_points: List[Point3D],
         clip: Optional[List[Tuple[int, int]]] = None,
     ) -> None:
@@ -160,8 +162,8 @@ class _Panel:
         With ``clip`` (a convex screen polygon), only the part inside it
         is drawn.
         """
-        vertices = [screen_points[index][:2] for index in self.corners]
-        if clip is not None:
+        vertices = projector.polygon(self.corners)
+        if clip is not None and len(vertices) >= 3:
             vertices = _clip_polygon(vertices, clip)
         if len(vertices) < 3:
             pass  # clipped away entirely; edges are clipped below as well
@@ -177,7 +179,10 @@ class _Panel:
         else:
             _draw_translucent(screen, self.color, self.alpha, vertices)
         for first, second in self.edges:
-            start, end = screen_points[first][:2], screen_points[second][:2]
+            segment = projector.segment(first, second)
+            if segment is None:
+                continue
+            start, end = segment
             if clip is not None:
                 segment = _clip_segment(start, end, clip)
                 if segment is None:
@@ -228,20 +233,24 @@ class _OpeningGroup:
     def draw(
         self,
         screen: pygame.Surface,
-        screen_points: List[ScreenPoint],
+        projector: _Projector,
         world_points: List[Point3D],
-        view_direction: glm.dvec3,
     ) -> None:
-        interior_visible = glm.dot(glm.dvec3(self.interior_normal), view_direction) < 0
+        view = projector.view_vector(self.ground_points(), world_points)
+        interior_visible = glm.dot(glm.dvec3(self.interior_normal), view) < 0
         if interior_visible:
             near, far, hole = self.inner_halves, self.outer_halves, self.inner_hole
         else:
             near, far, hole = self.outer_halves, self.inner_halves, self.outer_hole
-        clip = None if self.open_top else [screen_points[i][:2] for i in hole]
+        clip = None
+        if not self.open_top:
+            clip = projector.polygon(hole)
+            if len(clip) < 3:
+                return  # the hole is behind the camera: nothing to see in it
         parts = far + ([self.pane] if self.pane is not None else []) + near
         for panel in parts:
-            if panel.faces_camera(view_direction):
-                panel.draw(screen, screen_points, world_points, clip)
+            if panel.faces_camera(projector.view_vector(panel.corners, world_points)):
+                panel.draw(screen, projector, world_points, clip)
 
 
 def _clip_polygon(
@@ -325,52 +334,122 @@ def draw_room(
     if wall_height <= 0 or area.width <= 0 or area.height <= 0:
         return
 
-    # --- 1. Build the geometry (points + panels) in world space -----------
-    scene = _Scene()
-    # The outside corners of the walls come first: they decide the camera fit.
-    outer_vertices = room.outer_vertices
-    for height in (0.0, wall_height):
-        for x, y in outer_vertices:
-            scene.add((x, y, height))
-    fit_count = len(scene.points)
-    floor_ids = [scene.add((x, y, 0.0)) for x, y in room.vertices]
-    outline_ids = [
-        scene.add((x, y, 0.0)) for x, y in _inset_outline(room, _OUTLINE_INSET)
-    ]
-
-    # Lines lying on the floor: (point indices, colour, width). They are
-    # drawn right after the floor, before any wall.
-    floor_lines: List[Tuple[List[int], _Color, int]] = []
-    for start, end in floor_grid(room):
-        floor_lines.append(
-            (
-                [scene.add((*start, 0.0)), scene.add((*end, 0.0))],
-                FLOOR_GRID_COLOR,
-                1,
-            )
-        )
-
     # Cutaway: walls that would hide part of the room are cut low (see
     # _cut_walls), so they do not cover the floor and the furniture.
     cut = _cut_walls(room, camera) if cut_walls else [False] * len(room.walls)
+    geometry = _build_room(room, cut)
+
+    # The camera orbits around the centre of the room's bounding box, at
+    # half the wall height, and fits the outside corners of the walls.
+    outer_vertices = room.outer_vertices
+    min_x = min(x for x, _ in outer_vertices)
+    max_x = max(x for x, _ in outer_vertices)
+    min_y = min(y for _, y in outer_vertices)
+    max_y = max(y for _, y in outer_vertices)
+    target = ((min_x + max_x) / 2, (min_y + max_y) / 2, wall_height / 2)
+    projector = _OrthoProjector(camera, geometry, area, target)
+    if not projector.ok:
+        return
+
+    def footprints() -> None:
+        # Footprints (collision boxes) on the floor, under the furniture.
+        for view in furniture:
+            if view.outline_color is not None:
+                _draw_footprint(screen, camera, view)
+
+    _draw_scene(screen, geometry, projector, furniture, after_floor=footprints)
+
+    # The selected piece's box is drawn last, over everything, so it can be
+    # seen even behind a wall.
+    for view in furniture:
+        if view.box_color is not None:
+            _draw_box(screen, camera, view)
+
+
+def draw_room_first_person(
+    screen: pygame.Surface,
+    room: RoomPlan,
+    area: pygame.Rect,
+    camera: FirstPersonCamera,
+    furniture: Sequence[FurnitureView] = (),
+) -> None:
+    """Draw the room from the eyes of a person standing in it (perspective).
+
+    Same geometry and painter's algorithm as :func:`draw_room`, with full
+    height walls and a ceiling. Faces partly behind the eye are cut at the
+    near plane (see :class:`_PerspectiveProjector`).
+    """
+    if room.wall_height <= 0 or area.width <= 0 or area.height <= 0:
+        return
+    geometry = _build_room(room, [False] * len(room.walls), ceiling=True)
+    projector = _PerspectiveProjector(camera, geometry.scene.points, area)
+    if projector.ok:
+        _draw_scene(screen, geometry, projector, furniture)
+
+
+class _RoomGeometry:
+    """World-space description of the room, ready to be projected.
+
+    Attributes:
+        scene: All the 3D points.
+        fit_count: The first ``fit_count`` points (outside corners of the
+            walls) decide the orbit camera's zoom.
+        floor_ids, ceiling_ids, outline_ids: Point indices of the floor,
+            the ceiling (empty if not drawn) and the yellow floor outline.
+        floor_lines: ``(point indices, colour, width)`` polylines on the floor.
+        panels: Every flat face (walls, tops, door leaves, ...).
+        opening_groups: The insides of the door / window holes.
+    """
+
+    def __init__(self) -> None:
+        self.scene = _Scene()
+        self.fit_count = 0
+        self.floor_ids: List[int] = []
+        self.ceiling_ids: List[int] = []
+        self.outline_ids: List[int] = []
+        self.floor_lines: List[Tuple[List[int], _Color, int]] = []
+        self.panels: List[_Panel] = []
+        self.opening_groups: List[_OpeningGroup] = []
+
+
+def _build_room(room: RoomPlan, cut: Sequence[bool], ceiling: bool = False) -> _RoomGeometry:
+    """Build every face of the room; walls with ``cut[i]`` are cut low."""
+    geometry = _RoomGeometry()
+    scene = geometry.scene
+    wall_height = room.wall_height
+    # The outside corners of the walls come first: they decide the camera fit.
+    for height in (0.0, wall_height):
+        for x, y in room.outer_vertices:
+            scene.add((x, y, height))
+    geometry.fit_count = len(scene.points)
+    geometry.floor_ids = [scene.add((x, y, 0.0)) for x, y in room.vertices]
+    if ceiling:
+        geometry.ceiling_ids = [scene.add((x, y, wall_height)) for x, y in room.vertices]
+    geometry.outline_ids = [
+        scene.add((x, y, 0.0)) for x, y in _inset_outline(room, _OUTLINE_INSET)
+    ]
+
+    # Lines lying on the floor, drawn right after the floor, before any wall.
+    for start, end in floor_grid(room):
+        geometry.floor_lines.append(
+            ([scene.add((*start, 0.0)), scene.add((*end, 0.0))], FLOOR_GRID_COLOR, 1)
+        )
+
     heights = [
         min(wall_height, CUT_WALL_HEIGHT) if is_cut else wall_height for is_cut in cut
     ]
-
-    panels: List[_Panel] = []
-    opening_groups: List[_OpeningGroup] = []
     for index, wall in enumerate(room.walls):
         height = heights[index]
         openings = _clip_openings(room.openings_on(index), height)
         normal = room.interior_normal(index)
         wall_panels, groups = _wall_solid(scene, room, index, openings, height)
-        panels.extend(wall_panels)
-        opening_groups.extend(groups)
+        geometry.panels.extend(wall_panels)
+        geometry.opening_groups.extend(groups)
         # Where a cut wall meets a full one, close the end of the full one
         # with a cut section (same colour as the wall tops).
         previous = heights[index - 1]
         if previous != height:
-            panels.append(
+            geometry.panels.append(
                 _corner_cap(scene, room, index, min(previous, height), wall_height)
             )
         # The door swing is always drawn on the floor; door leaves and glass
@@ -378,108 +457,284 @@ def draw_room(
         # so only the gap in the wall shows where the opening is).
         for opening in room.openings_on(index):
             if opening.kind == DOOR:
-                floor_lines.append(
-                    (
-                        _door_swing(scene, wall, opening, normal),
-                        DOOR_SWING_COLOR,
-                        1,
-                    )
+                geometry.floor_lines.append(
+                    (_door_swing(scene, wall, opening, normal), DOOR_SWING_COLOR, 1)
                 )
         if cut[index]:
             continue
         for position, opening in enumerate(openings):
             if opening.kind == DOOR:
-                panels.append(_door_leaf(scene, wall, opening, normal))
+                geometry.panels.append(_door_leaf(scene, wall, opening, normal))
                 continue
             pane = _window_pane(scene, wall, opening, normal, room.wall_thickness)
             if groups:
                 groups[position].pane = pane  # drawn inside its hole
             else:
-                panels.append(pane)  # paper-thin wall: no hole to draw in
+                geometry.panels.append(pane)  # paper-thin wall: no hole to draw in
+    return geometry
 
-    # --- 2. Project every point to the screen ------------------------------
-    # The camera orbits around the centre of the room's bounding box,
-    # at half the wall height.
-    min_x = min(x for x, _ in outer_vertices)
-    max_x = max(x for x, _ in outer_vertices)
-    min_y = min(y for _, y in outer_vertices)
-    max_y = max(y for _, y in outer_vertices)
-    target = ((min_x + max_x) / 2, (min_y + max_y) / 2, wall_height / 2)
-    screen_points = camera.project_points(scene.points, target, area, fit_count)
-    if not screen_points:
-        return
 
-    # --- 3. Draw: floor first, then the panels back to front ---------------
-    # The camera always looks from above, so the floor is behind everything.
-    floor_vertices = [screen_points[index][:2] for index in floor_ids]
-    floor_world = [scene.points[index] for index in floor_ids]
-    pygame.draw.polygon(screen, _shade_face(FLOOR_COLOR, floor_world), floor_vertices)
-    for ids, color, width in floor_lines:
-        pygame.draw.lines(
-            screen, color, False, [screen_points[i][:2] for i in ids], width
-        )
+def _draw_scene(
+    screen: pygame.Surface,
+    geometry: _RoomGeometry,
+    projector: _Projector,
+    furniture: Sequence[FurnitureView],
+    after_floor: Optional[Callable[[], None]] = None,
+) -> None:
+    """Draw the room with the painter's algorithm, through ``projector``.
+
+    Floor and ceiling first: everything else stands on the floor and below
+    the ceiling, so they are always behind it. Then the faces that look at
+    the camera (back-face culling), the furniture and the openings, from
+    the farthest to the nearest.
+
+    Things are ordered by *where they stand on the floor* (see
+    ``_Projector.key``), ignoring height: sorting by the average depth of
+    the corners instead lets a tall wall (whose top is close to a camera
+    looking from above) jump in front of a low wall stump or a piece of
+    furniture that is really in front of it. Each piece of furniture is
+    one unit at its centre; its own triangles are drawn in true depth order.
+    """
+    points = geometry.scene.points
+    for ids, color in ((geometry.floor_ids, FLOOR_COLOR), (geometry.ceiling_ids, CEILING_COLOR)):
+        if ids:
+            vertices = projector.polygon(ids)
+            if len(vertices) >= 3:
+                shaded = _shade_face(color, [points[index] for index in ids])
+                pygame.draw.polygon(screen, shaded, vertices)
+    for ids, color, width in geometry.floor_lines:
+        for first, second in zip(ids, ids[1:]):
+            segment = projector.segment(first, second)
+            if segment is not None:
+                pygame.draw.line(screen, color, segment[0], segment[1], width)
     # Drawn slightly inside the floor so it never peeks out under the walls.
-    pygame.draw.lines(
-        screen,
-        FLOOR_OUTLINE_COLOR,
-        True,
-        [screen_points[index][:2] for index in outline_ids],
-        2,
-    )
+    outline = geometry.outline_ids
+    for first, second in zip(outline, outline[1:] + outline[:1]):
+        segment = projector.segment(first, second)
+        if segment is not None:
+            pygame.draw.line(screen, FLOOR_OUTLINE_COLOR, segment[0], segment[1], 2)
+    if after_floor is not None:
+        after_floor()
 
-    # Footprints (collision boxes) on the floor, under the furniture.
-    for view in furniture:
-        if view.outline_color is not None:
-            _draw_footprint(screen, camera, view)
+    visible = [
+        panel
+        for panel in geometry.panels
+        if panel.faces_camera(projector.view_vector(panel.corners, points))
+    ]
 
-    # Back-face culling: only the sides of the walls facing the camera.
-    view_direction = camera.view_direction()
-    visible = [panel for panel in panels if panel.faces_camera(view_direction)]
+    def centre_key(indices: Sequence[int]) -> float:
+        x = sum(points[index][0] for index in indices) / len(indices)
+        y = sum(points[index][1] for index in indices) / len(indices)
+        return projector.key(x, y)
 
-    # Painter's algorithm, farthest first. Everything stands on the floor,
-    # so things are ordered by *where they stand*: the distance of their
-    # floor position along the horizontal viewing direction ("ground
-    # depth"), ignoring height. Sorting by the average depth of the
-    # corners instead lets a tall wall (whose top is close to the camera,
-    # which looks from above) jump in front of a low wall stump or a piece
-    # of furniture that is really in front of it.
-    # Each piece of furniture is one unit at its centre; its own triangles
-    # are then drawn in true depth order.
-    ground = np.array((view_direction.x, view_direction.y))
-    ground /= max(np.linalg.norm(ground), 1e-12)
     drawables = [
-        (_ground_depth(panel, scene.points, ground), 0, index)
+        (centre_key(panel.corners) - panel.depth_bias, 0, index)
         for index, panel in enumerate(visible)
     ]
     drawables += [
-        (float(view.item.x * ground[0] + view.item.y * ground[1]), 1, index)
+        (projector.key(view.item.x, view.item.y), 1, index)
         for index, view in enumerate(furniture)
     ]
     drawables += [
-        (_points_ground_depth(group.ground_points(), scene.points, ground), 2, index)
-        for index, group in enumerate(opening_groups)
+        (centre_key(group.ground_points()), 2, index)
+        for index, group in enumerate(geometry.opening_groups)
     ]
     drawables.sort(key=lambda entry: entry[0], reverse=True)
     for _, kind, index in drawables:
         if kind == 0:
-            visible[index].draw(screen, screen_points, scene.points)
-            continue
-        if kind == 2:
-            opening_groups[index].draw(
-                screen, screen_points, scene.points, view_direction
-            )
-            continue
-        for vertices, color, alpha in _furniture_triangles(camera, furniture[index]):
-            if alpha >= 255:
-                pygame.draw.polygon(screen, color, vertices)
-            else:
-                _draw_translucent(screen, color, alpha, vertices)
+            visible[index].draw(screen, projector, points)
+        elif kind == 2:
+            geometry.opening_groups[index].draw(screen, projector, points)
+        else:
+            # Opaque triangles in depth order; the glass ones of the piece
+            # together on one translucent layer afterwards (one temporary
+            # surface per piece instead of one per triangle, which was by
+            # far the slowest part of the drawing).
+            glass = []
+            for vertices, color, alpha in projector.furniture(furniture[index]):
+                if alpha >= 255:
+                    pygame.draw.polygon(screen, color, vertices)
+                else:
+                    glass.append((vertices, color, alpha))
+            _draw_translucent_batch(screen, glass)
 
-    # The selected piece's box is drawn last, over everything, so it can be
-    # seen even behind a wall.
-    for view in furniture:
-        if view.box_color is not None:
-            _draw_box(screen, camera, view)
+
+class _Projector:
+    """How the scene points reach the screen (interface).
+
+    * ``polygon(indices)``: screen polygon of some scene points (possibly
+      cut, or empty if nothing of it is in front of the camera);
+    * ``segment(a, b)``: screen segment between two points, or ``None``;
+    * ``view_vector(indices, points)``: direction from the camera to those
+      points (for back-face culling);
+    * ``key(x, y)``: painter's sort key of a floor position (larger =
+      farther, drawn first);
+    * ``furniture(view)``: the projected, shaded triangles of a piece.
+    """
+
+    ok = False
+
+
+class _OrthoProjector(_Projector):
+    """Orbit camera: orthographic, all points projected in one call."""
+
+    def __init__(
+        self,
+        camera: OrbitCamera,
+        geometry: _RoomGeometry,
+        area: pygame.Rect,
+        target: Point3D,
+    ) -> None:
+        self.camera = camera
+        self.screen_points = camera.project_points(
+            geometry.scene.points, target, area, geometry.fit_count
+        )
+        self.ok = bool(self.screen_points)
+        self.view_direction = camera.view_direction()
+        ground = np.array((self.view_direction.x, self.view_direction.y))
+        self.ground = ground / max(np.linalg.norm(ground), 1e-12)
+
+    def polygon(self, indices):
+        return [self.screen_points[index][:2] for index in indices]
+
+    def segment(self, first, second):
+        return self.screen_points[first][:2], self.screen_points[second][:2]
+
+    def view_vector(self, indices, points):
+        return self.view_direction  # parallel projection: the same everywhere
+
+    def key(self, x, y):
+        # Distance along the horizontal viewing direction ("ground depth").
+        return float(x * self.ground[0] + y * self.ground[1])
+
+    def furniture(self, view):
+        return _furniture_triangles(self.camera, view)
+
+
+class _PerspectiveProjector(_Projector):
+    """First-person camera: perspective, with near-plane clipping.
+
+    Points are first moved into camera space (the eye at the origin,
+    looking down -Z). A point is in front of the eye when ``z < -near``;
+    faces and lines crossing that plane are cut there before projecting
+    (otherwise points behind the eye would project to nonsense positions).
+    """
+
+    def __init__(
+        self, camera: FirstPersonCamera, points: List[Point3D], area: pygame.Rect
+    ) -> None:
+        self.camera = camera
+        self.area = area
+        self.eye = camera.eye
+        self.view = camera.view_matrix()
+        self.projection = camera.projection_matrix(area)
+        self.ok = self.projection is not None and bool(points)
+        if not self.ok:
+            return
+        self.near = NEAR_PLANE
+        self.camera_points = self.to_camera(np.asarray(points, dtype=np.float64))
+        self.screen_points = self.to_screen(self.camera_points)
+
+    def to_camera(self, world: np.ndarray) -> np.ndarray:
+        homogeneous = np.hstack((world, np.ones((len(world), 1))))
+        return (homogeneous @ self.view.T)[:, :3]
+
+    def to_screen(self, camera_points: np.ndarray) -> np.ndarray:
+        homogeneous = np.hstack((camera_points, np.ones((len(camera_points), 1))))
+        clip = homogeneous @ self.projection.T
+        w = clip[:, 3:4]
+        w = np.where(np.abs(w) < 1e-12, 1e-12, w)
+        ndc = clip[:, :2] / w
+        screen = np.empty((len(camera_points), 2))
+        screen[:, 0] = self.area.centerx + ndc[:, 0] * self.area.width / 2
+        screen[:, 1] = self.area.centery - ndc[:, 1] * self.area.height / 2
+        return screen
+
+    def _project_one(self, point) -> Tuple[int, int]:
+        x, y = self.to_screen(np.array([point]))[0]
+        return round(x), round(y)
+
+    def polygon(self, indices):
+        points = self.camera_points[indices]
+        if np.all(points[:, 2] < -self.near):
+            return [
+                (round(x), round(y)) for x, y in self.screen_points[indices].tolist()
+            ]
+        clipped = _clip_near(points.tolist(), self.near)
+        return [self._project_one(point) for point in clipped]
+
+    def segment(self, first, second):
+        a, b = self.camera_points[first], self.camera_points[second]
+        za, zb = a[2] + self.near, b[2] + self.near  # < 0 means in front
+        if za >= 0 and zb >= 0:
+            return None
+        if za < 0 and zb < 0:
+            sa, sb = self.screen_points[first], self.screen_points[second]
+            return (round(sa[0]), round(sa[1])), (round(sb[0]), round(sb[1]))
+        t = za / (za - zb)
+        cut = a + t * (b - a)
+        if za < 0:
+            return self._project_one(a), self._project_one(cut)
+        return self._project_one(cut), self._project_one(b)
+
+    def view_vector(self, indices, points):
+        n = len(indices)
+        centre = [sum(points[index][axis] for index in indices) / n for axis in range(3)]
+        return glm.dvec3(
+            centre[0] - self.eye[0], centre[1] - self.eye[1], centre[2] - self.eye[2]
+        )
+
+    def key(self, x, y):
+        # Horizontal distance from the eye.
+        return float(np.hypot(x - self.eye[0], y - self.eye[1]))
+
+    def furniture(self, view):
+        model = view.item.model
+        world = view.item.world_vertices()
+        camera_points = self.to_camera(world)
+        screen = self.to_screen(camera_points)
+        faces = model.faces
+        in_front = camera_points[faces, 2] < -self.near  # (M, 3)
+        visible = np.nonzero(in_front.any(axis=1))[0]
+        if len(visible) == 0:
+            return []
+        whole = in_front.all(axis=1).tolist()
+        colors = _furniture_colors(view, world)
+        depth = -camera_points[faces, 2].mean(axis=1)
+        order = visible[np.argsort(-depth[visible], kind="stable")].tolist()
+        # Screen triangles for all faces at once; only the few crossing the
+        # near plane are cut and projected one by one.
+        triangles_xy = np.rint(screen[faces]).astype(int).tolist()
+        alphas = model.face_alpha.tolist()
+        triangles = []
+        for index in order:
+            if whole[index]:
+                vertices = triangles_xy[index]
+            else:
+                clipped = _clip_near(camera_points[faces[index]].tolist(), self.near)
+                vertices = [self._project_one(point) for point in clipped]
+                if len(vertices) < 3:
+                    continue
+            triangles.append((vertices, colors[index], alphas[index]))
+        return triangles
+
+
+def _clip_near(polygon: List[List[float]], near: float) -> List[List[float]]:
+    """Sutherland-Hodgman against the near plane ``z = -near`` (camera space).
+
+    Keeps the part of the polygon in front of the eye (``z <= -near``).
+    """
+    output = []
+    count = len(polygon)
+    for index in range(count):
+        p, q = polygon[index], polygon[(index + 1) % count]
+        dp, dq = p[2] + near, q[2] + near  # <= 0 in front
+        if dp <= 0:
+            output.append(p)
+        if (dp <= 0) != (dq <= 0):
+            t = dp / (dp - dq)
+            output.append([p[i] + t * (q[i] - p[i]) for i in range(3)])
+    return output
 
 
 class FurnitureView:
@@ -506,25 +761,6 @@ class FurnitureView:
         self.box_color = box_color
 
 
-def _ground_depth(
-    panel: _Panel, world_points: List[Point3D], ground: np.ndarray
-) -> float:
-    """Ground depth of a panel: its centre's floor position along ``ground``
-    (the horizontal viewing direction); larger = farther from the camera."""
-    return _points_ground_depth(panel.corners, world_points, ground) - panel.depth_bias
-
-
-def _points_ground_depth(
-    indices: Sequence[int], world_points: List[Point3D], ground: np.ndarray
-) -> float:
-    """Average ground depth of some scene points (see _ground_depth)."""
-    total = 0.0
-    for index in indices:
-        x, y, _ = world_points[index]
-        total += x * ground[0] + y * ground[1]
-    return total / len(indices)
-
-
 def _furniture_triangles(
     camera: OrbitCamera, view: FurnitureView
 ) -> List[Tuple[List[Tuple[float, float]], _Color, int]]:
@@ -541,8 +777,25 @@ def _furniture_triangles(
         return []
     screen_xy, depth = projected
     faces = model.faces
-    corners = world[faces]  # (M, 3, 3)
-    # Same shading as the walls: ambient + two-sided Lambert term.
+    colors = _furniture_colors(view, world)
+    order = np.argsort(-depth[faces].mean(axis=1), kind="stable")
+    return list(
+        zip(
+            screen_xy[faces][order].tolist(),
+            [colors[index] for index in order.tolist()],
+            model.face_alpha[order].tolist(),
+        )
+    )
+
+
+def _furniture_colors(view: FurnitureView, world: np.ndarray) -> List[_Color]:
+    """Shaded colour of every triangle of a piece (``world``: its vertices).
+
+    Same shading as the walls: ambient + two-sided Lambert term, plus the
+    view's tint (e.g. red while it cannot be placed).
+    """
+    model = view.item.model
+    corners = world[model.faces]  # (M, 3, 3)
     normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
     lengths = np.linalg.norm(normals, axis=1)
     lengths[lengths < 1e-12] = 1.0
@@ -552,15 +805,7 @@ def _furniture_triangles(
     if view.tint is not None:
         color = color * 0.35 + np.array(view.tint) * 0.65
     shaded = np.clip(np.rint(color * brightness[:, None]), 0, 255).astype(int)
-
-    order = np.argsort(-depth[faces].mean(axis=1), kind="stable")
-    return list(
-        zip(
-            screen_xy[faces][order].tolist(),
-            [tuple(c) for c in shaded[order].tolist()],
-            model.face_alpha[order].tolist(),
-        )
-    )
+    return [tuple(c) for c in shaded.tolist()]
 
 
 def _draw_footprint(
@@ -1123,19 +1368,36 @@ def _draw_translucent(
 
     ``pygame.draw`` ignores alpha on the screen surface, so the polygon is
     drawn on a temporary transparent surface (just the size of its
-    bounding box) which is then blended onto the screen.
+    bounding box, cut to the screen) which is then blended onto the screen.
     """
-    left = min(x for x, _ in vertices)
-    top = min(y for _, y in vertices)
-    width = max(x for x, _ in vertices) - left + 1
-    height = max(y for _, y in vertices) - top + 1
-    if width <= 1 or height <= 1:
+    _draw_translucent_batch(screen, [(vertices, color, alpha)])
+
+
+def _draw_translucent_batch(
+    screen: pygame.Surface,
+    polygons: Sequence[Tuple[List[Tuple[int, int]], _Color, int]],
+) -> None:
+    """Draw several ``(vertices, colour, alpha)`` polygons on one layer.
+
+    Where they overlap, the later one replaces the earlier (alpha is not
+    accumulated), which suits the panes of a single glass object.
+    """
+    if not polygons:
         return
-    overlay = pygame.Surface((width, height), pygame.SRCALPHA)
-    # Vertices shifted so the bounding box starts at (0, 0) of the overlay.
-    pygame.draw.polygon(
-        overlay, (*color, alpha), [(x - left, y - top) for x, y in vertices]
-    )
+    xs = [x for vertices, _, _ in polygons for x, _ in vertices]
+    ys = [y for vertices, _, _ in polygons for _, y in vertices]
+    # Only the part on screen is needed (perspective can throw far points).
+    left = max(min(xs), 0)
+    top = max(min(ys), 0)
+    right = min(max(xs), screen.get_width() - 1)
+    bottom = min(max(ys), screen.get_height() - 1)
+    if right <= left or bottom <= top:
+        return
+    overlay = pygame.Surface((right - left + 1, bottom - top + 1), pygame.SRCALPHA)
+    for vertices, color, alpha in polygons:
+        pygame.draw.polygon(
+            overlay, (*color, alpha), [(x - left, y - top) for x, y in vertices]
+        )
     screen.blit(overlay, (left, top))
 
 

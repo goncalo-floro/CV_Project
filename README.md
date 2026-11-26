@@ -44,14 +44,17 @@ CV_Project/
 │   ├── scene/
 │   │   ├── catalog.py    # Leitura do catálogo e dos modelos glTF (Trimesh)
 │   │   └── furniture.py  # Móveis colocados e caixas de colisão
-│   ├── rendering/  # Renderização e iluminação
+│   ├── rendering/
+│   │   └── pipeline.py   # Pipeline da primeira pessoa (fases por implementar)
 │   └── ui/
 │       ├── application.py      # Ciclo e eventos da aplicação
 │       ├── camera.py           # Órbita, zoom; matrizes de vista/projeção (PyGLM)
 │       ├── file_dialog.py      # Seletor de ficheiros
+│       ├── first_person.py     # Câmara em primeira pessoa, andar e colisões
 │       ├── furniture_editor.py # Colocar, selecionar, mover, rodar e apagar móveis
 │       ├── main_window.py      # Janela e controlos
-│       ├── room_view.py        # Desenho da sala e dos móveis
+│       ├── pipeline_panel.py   # Painel com as fases da pipeline
+│       ├── room_view.py        # Desenho da sala e dos móveis (vista de cima e 1.ª pessoa)
 │       └── sidebar.py          # Barra lateral com o catálogo
 ├── requirements.txt
 ├── CREDITS.md      # Autores e licenças dos modelos/texturas externos
@@ -126,3 +129,23 @@ com ele. Enquanto se arrasta, o móvel fica **verde** se pode ficar ali e
 um móvel que estava a ser movido volta ao sítio. Um móvel tem de ficar dentro
 do contorno da sala, sem sobrepor outro móvel nem a área de abertura de uma
 porta. Encostar é permitido.
+
+## Primeira pessoa
+
+O botão **Primeira pessoa** põe-nos dentro da sala, à altura dos olhos
+(1.60 m), com perspetiva; **Voltar** regressa ao editor com os móveis como
+estavam.
+
+| Ação | Como |
+|------|------|
+| Andar | `W` `A` `S` `D` ou setas (`Shift` para correr) |
+| Olhar à volta | Arrastar o rato na vista |
+| Voltar ao ponto de partida | `R` |
+
+O corpo é um círculo de 25 cm de raio: não atravessa paredes nem móveis e
+desliza ao longo deles.
+
+Em cada frame corre a pipeline de [src/rendering/pipeline.py](src/rendering/pipeline.py)
+(Shadow maps → G-buffer → PBR shading → Lux map). Por agora as fases são
+*placeholders*: não produzem imagem, e a vista mostra a pré-visualização feita
+com Pygame. O painel à direita lista as fases e o estado de cada uma.

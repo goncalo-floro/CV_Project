@@ -15,14 +15,17 @@ import pygame
 # (``room_input`` is a top-level package) and as ``python -m src.main``
 # (everything lives inside the ``src`` package).
 if __package__ and __package__.startswith("src."):
+    from ..rendering.pipeline import Frame, RenderPipeline
     from ..room_input import RoomInputError, RoomPlan, load_dxf
     from ..scene.catalog import CatalogError, load_catalog
 else:
+    from rendering.pipeline import Frame, RenderPipeline
     from room_input import RoomInputError, RoomPlan, load_dxf
     from scene.catalog import CatalogError, load_catalog
 
 from .camera import OrbitCamera
 from .file_dialog import FileDialogError, choose_dxf_file
+from .first_person import FirstPersonCamera
 from .furniture_editor import FurnitureEditor
 from .main_window import MainWindow
 from .sidebar import Sidebar
@@ -33,6 +36,18 @@ from .sidebar import Sidebar
 ROTATE_REPEAT_DELAY = 350
 ROTATE_REPEAT_INTERVAL = 80
 _ROTATE_KEYS = {pygame.K_q: -1, pygame.K_e: 1}
+
+# First-person movement keys: (forward, right) contribution of each.
+_MOVE_KEYS = {
+    pygame.K_w: (1, 0),
+    pygame.K_UP: (1, 0),
+    pygame.K_s: (-1, 0),
+    pygame.K_DOWN: (-1, 0),
+    pygame.K_d: (0, 1),
+    pygame.K_RIGHT: (0, 1),
+    pygame.K_a: (0, -1),
+    pygame.K_LEFT: (0, -1),
+}
 
 # Room shown when the application starts: <project>/files/sala_simples.dxf.
 DEFAULT_ROOM_PATH = (
@@ -87,6 +102,11 @@ def run() -> None:
     click a piece to select it and drag it to move it; ``Q`` / ``E``
     rotate it and ``Delete`` (or the sidebar button) removes it. Clicking
     another piece selects it; clicking empty space clears the selection.
+
+    First person ("Primeira pessoa" button, "Voltar" to come back): WASD or
+    the arrow keys walk (Shift runs), dragging the mouse looks around and
+    ``R`` goes back to the starting spot. The render pipeline runs every
+    frame (its passes are placeholders for now).
     """
     pygame.init()
     try:
@@ -94,6 +114,8 @@ def run() -> None:
         pygame.display.set_caption("Interior Design Simulator")
         camera = OrbitCamera()
         editor = FurnitureEditor()
+        walker = FirstPersonCamera()
+        pipeline = RenderPipeline()
         clock = pygame.time.Clock()
 
         # --- Application state -------------------------------------------
@@ -125,6 +147,8 @@ def run() -> None:
         drag_mode = None
         # While Q or E is held: (direction, time of the next repeat in ms).
         rotate_hold = None
+        # True while walking around in first person, False in the editor.
+        first_person = False
 
         # --- Main loop: handle events, then redraw ------------------------
         while running:
@@ -155,7 +179,15 @@ def run() -> None:
 
                 # R: put the camera back in its initial position.
                 elif event.type == pygame.KEYDOWN and event.key == pygame.K_r:
-                    camera.reset()
+                    if first_person:
+                        walker.enter(editor.layout)
+                    else:
+                        camera.reset()
+
+                # The keys below only edit furniture: not in first person
+                # (WASD / arrows are read every frame instead, see below).
+                elif event.type in (pygame.KEYDOWN, pygame.KEYUP) and first_person:
+                    pass
 
                 # C: show the walls in front of the camera cut low / full height.
                 elif event.type == pygame.KEYDOWN and event.key == pygame.K_c:
@@ -192,6 +224,20 @@ def run() -> None:
                     if layout.exit_button.collidepoint(event.pos):  # "Sair"
                         running = False
                         break
+                    if room is not None and layout.view_button.collidepoint(event.pos):
+                        # "Primeira pessoa" / "Voltar": switch views.
+                        first_person = not first_person
+                        editor.cancel_drag()
+                        drag_mode = None
+                        rotate_hold = None
+                        if first_person:
+                            walker.enter(editor.layout)
+                        continue
+                    if first_person:
+                        # Dragging in the view looks around.
+                        if layout.room_area.collidepoint(event.pos):
+                            drag_mode = "look"
+                        continue
                     if layout.open_button.collidepoint(event.pos):  # "Abrir projeto"
                         try:
                             selected_path = choose_dxf_file()
@@ -235,7 +281,10 @@ def run() -> None:
 
                 # Right button held: orbit the camera.
                 elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 3:
-                    if drag_mode != "furniture":  # never interrupt a piece drag
+                    if first_person:
+                        if layout.room_area.collidepoint(event.pos):
+                            drag_mode = "look"
+                    elif drag_mode != "furniture":  # never interrupt a piece drag
                         drag_mode = "orbit"
                 elif (
                     event.type == pygame.MOUSEBUTTONUP
@@ -250,7 +299,9 @@ def run() -> None:
                 # Mouse moved while dragging: ``event.rel`` is the movement in
                 # pixels since the previous event.
                 elif event.type == pygame.MOUSEMOTION and drag_mode:
-                    if drag_mode == "furniture":
+                    if drag_mode == "look":
+                        walker.look(*event.rel)
+                    elif drag_mode == "furniture":
                         editor.move(event.pos, layout.room_area, camera)
                     elif drag_mode == "orbit":
                         camera.orbit(*event.rel)
@@ -259,7 +310,9 @@ def run() -> None:
 
                 # Wheel: ``event.y`` is +1 per notch up (zoom in), -1 down.
                 elif event.type == pygame.MOUSEWHEEL:
-                    if layout.sidebar.collidepoint(pygame.mouse.get_pos()):
+                    if first_person:
+                        pass
+                    elif layout.sidebar.collidepoint(pygame.mouse.get_pos()):
                         window.sidebar.scroll_by(event.y)  # scroll the catalogue
                     else:
                         camera.zoom_by(event.y)
@@ -272,7 +325,32 @@ def run() -> None:
                     editor.rotate(direction)
                     rotate_hold = (direction, now + ROTATE_REPEAT_INTERVAL)
 
-            # Redraw everything from scratch every frame.
+            # First person: walk with the keys held now, for the time the
+            # last frame took (capped, so a slow frame is not a big jump),
+            # then run the render pipeline.
+            if first_person and room is not None and editor.layout is not None:
+                pressed = pygame.key.get_pressed()
+                forward = right = 0
+                for key, (f, r) in _MOVE_KEYS.items():
+                    if pressed[key]:
+                        forward += f
+                        right += r
+                running_key = pressed[pygame.K_LSHIFT] or pressed[pygame.K_RSHIFT]
+                seconds = min(clock.get_time(), 100) / 1000
+                walker.walk(
+                    max(-1, min(1, forward)),
+                    max(-1, min(1, right)),
+                    seconds,
+                    running_key,
+                    editor.layout,
+                )
+                pipeline.run(
+                    Frame(room, editor.layout.items, walker, layout.room_area.size)
+                )
+
+            # Redraw everything from scratch every frame. While the pipeline
+            # gives no image (its passes are placeholders), the view is the
+            # Pygame preview.
             window.draw(
                 screen,
                 room,
@@ -281,6 +359,8 @@ def run() -> None:
                 camera,
                 editor,
                 show_warnings,
+                walker if first_person else None,
+                pipeline,
             )
             pygame.display.flip()  # show the finished frame
             clock.tick(60)  # limit to 60 frames per second

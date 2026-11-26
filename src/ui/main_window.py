@@ -2,9 +2,11 @@
 
 Layout of the window, from top to bottom:
 
-* header: title, name of the open file, "Abrir projeto" and "Sair" buttons;
+* header: title, name of the open file, "Abrir projeto", "Primeira pessoa"
+  (or "Voltar" in first-person mode) and "Sair" buttons;
 * panel: one line with the room summary and, below it, the 3D room view;
-  on its right, the furniture sidebar (see ``sidebar``);
+  on its right, the furniture sidebar (see ``sidebar``), or in first-person
+  mode the render pipeline panel (see ``pipeline_panel``);
 * a line with the mouse / keyboard controls (inside the panel, at the bottom);
 * optional boxes drawn over the bottom of the window: a red one with the
   last error and a yellow one with the import warnings.
@@ -17,15 +19,19 @@ from typing import List, Optional, Sequence, Tuple
 import pygame
 
 from .camera import OrbitCamera
+from .first_person import FirstPersonCamera
 from .furniture_editor import FurnitureEditor
-from .room_view import draw_room
+from .pipeline_panel import PipelinePanel
+from .room_view import FurnitureView, draw_room, draw_room_first_person
 from .sidebar import Sidebar
 
 
 # Works both as ``python src/main.py`` and as ``python -m src.main``.
 if __package__ and __package__.startswith("src."):
+    from ..rendering.pipeline import RenderPipeline
     from ..room_input import RoomPlan
 else:
+    from rendering.pipeline import RenderPipeline
     from room_input import RoomPlan
 
 
@@ -50,6 +56,7 @@ class WindowLayout:
     """Where each part of the window goes, for a given window size."""
 
     open_button: pygame.Rect
+    view_button: pygame.Rect  # "Primeira pessoa" / "Voltar"
     exit_button: pygame.Rect
     panel: pygame.Rect  # summary line + 3D view + controls line
     room_area: pygame.Rect  # the 3D view inside the panel
@@ -66,6 +73,7 @@ class MainWindow:
         self.small_font = pygame.font.Font(None, 16)
         self.error_font = pygame.font.Font(None, 19)
         self.sidebar = sidebar
+        self.pipeline_panel = PipelinePanel()
         # Walls in front of the camera cut low (toggled with C).
         self.cut_walls = True
         # Clickable area of the warnings box, or None when it is not shown.
@@ -78,7 +86,8 @@ class MainWindow:
         """
         width, height = size
         exit_rect = pygame.Rect(max(16, width - 88), 16, 64, 32)
-        open_rect = pygame.Rect(max(16, exit_rect.left - 132), 16, 120, 32)
+        view_rect = pygame.Rect(max(16, exit_rect.left - 142), 16, 130, 32)
+        open_rect = pygame.Rect(max(16, view_rect.left - 132), 16, 120, 32)
         panel = pygame.Rect(
             24, 64, max(1, width - 48 - SIDEBAR_WIDTH - 12), max(1, height - 80)
         )
@@ -90,7 +99,7 @@ class MainWindow:
             max(0, panel.width - 24),
             max(0, panel.height - 62),
         )
-        return WindowLayout(open_rect, exit_rect, panel, room_area, sidebar)
+        return WindowLayout(open_rect, view_rect, exit_rect, panel, room_area, sidebar)
 
     def draw(
         self,
@@ -101,6 +110,8 @@ class MainWindow:
         camera: OrbitCamera,
         editor: FurnitureEditor,
         show_warnings: bool = True,
+        first_person: Optional[FirstPersonCamera] = None,
+        pipeline: Optional[RenderPipeline] = None,
     ) -> None:
         """Draw one full frame of the window.
 
@@ -112,6 +123,10 @@ class MainWindow:
             camera: Camera used to draw the 3D view.
             editor: Furniture of the room, selection and dragged piece.
             show_warnings: Whether to show the warnings box (if any).
+            first_person: In first-person mode, the walking camera (the
+                view is then drawn from it); ``None`` in the editor.
+            pipeline: The render pipeline, whose passes are listed in
+                first-person mode.
         """
         layout = self.layout(screen.get_size())
         # Header.
@@ -122,9 +137,18 @@ class MainWindow:
             self.body_font.render(current_path.name, True, SUBTITLE_COLOR),
             (24 + title.get_width() + 16, 25),
         )
-        self._draw_button(
-            screen, layout.open_button, "Abrir projeto", BUTTON_COLOR, BUTTON_HOVER_COLOR
-        )
+        if first_person is None:
+            self._draw_button(
+                screen, layout.open_button, "Abrir projeto", BUTTON_COLOR, BUTTON_HOVER_COLOR
+            )
+        if room is not None:
+            self._draw_button(
+                screen,
+                layout.view_button,
+                "Voltar" if first_person is not None else "Primeira pessoa",
+                BUTTON_COLOR,
+                BUTTON_HOVER_COLOR,
+            )
         self._draw_button(
             screen, layout.exit_button, "Sair", EXIT_COLOR, EXIT_HOVER_COLOR
         )
@@ -138,14 +162,24 @@ class MainWindow:
             # not spill over the summary, the controls line or the sidebar.
             previous_clip = screen.get_clip()
             screen.set_clip(layout.room_area)
-            draw_room(
-                screen,
-                room,
-                layout.room_area,
-                camera,
-                editor.views(),
-                self.cut_walls,
-            )
+            if first_person is not None:
+                pieces = editor.layout.items if editor.layout else []
+                draw_room_first_person(
+                    screen,
+                    room,
+                    layout.room_area,
+                    first_person,
+                    [FurnitureView(item) for item in pieces],
+                )
+            else:
+                draw_room(
+                    screen,
+                    room,
+                    layout.room_area,
+                    camera,
+                    editor.views(),
+                    self.cut_walls,
+                )
             screen.set_clip(previous_clip)
         else:
             message = self.body_font.render(
@@ -153,12 +187,15 @@ class MainWindow:
             )
             screen.blit(message, message.get_rect(center=panel.center))
 
-        self.sidebar.draw(screen, layout.sidebar, editor.selected)
-
-        controls = (
-            "Direito: orbitar   Roda: zoom   R: repor vista   "
-            "C: paredes   Q/E: rodar   Delete: apagar"
-        )
+        if first_person is not None and pipeline is not None:
+            self.pipeline_panel.draw(screen, layout.sidebar, pipeline)
+            controls = "WASD / setas: andar   Shift: correr   Arrastar: olhar   R: voltar ao início"
+        else:
+            self.sidebar.draw(screen, layout.sidebar, editor.selected)
+            controls = (
+                "Direito: orbitar   Roda: zoom   R: repor vista   "
+                "C: paredes   Q/E: rodar   Delete: apagar"
+            )
         screen.blit(
             self.small_font.render(controls, True, SUBTITLE_COLOR),
             (panel.left + 14, panel.bottom - 20),

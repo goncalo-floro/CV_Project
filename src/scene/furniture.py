@@ -107,11 +107,51 @@ class FurnitureLayout:
         ]
         return not any(_convex_overlap(box, other) for other in obstacles)
 
+    def can_stand(self, x: float, y: float, radius: float) -> bool:
+        """Whether a person (a circle of ``radius`` on the floor) fits at ``(x, y)``.
+
+        The centre must be inside the room, at least ``radius`` from every
+        wall, and at least ``radius`` from every footprint (collision box).
+        Door swing areas do not count: people walk through them.
+        """
+        point = np.array((x, y))
+        if not point_in_polygon(point, self._outline):
+            return False
+        for a, b in zip(self._outline, np.roll(self._outline, -1, axis=0)):
+            if _point_segment_distance(point, a, b) < radius:
+                return False
+        return all(
+            _point_box_distance(point, item) >= radius for item in self.items
+        )
+
     def add(self, item: PlacedFurniture) -> None:
         self.items.append(item)
 
     def remove(self, item: PlacedFurniture) -> None:
         self.items.remove(item)
+
+
+def _point_segment_distance(point: np.ndarray, a: np.ndarray, b: np.ndarray) -> float:
+    """Distance from ``point`` to the segment ``ab``."""
+    ab = b - a
+    t = float(np.clip((point - a) @ ab / max(ab @ ab, 1e-12), 0.0, 1.0))
+    return float(np.linalg.norm(point - (a + t * ab)))
+
+
+def _point_box_distance(point: np.ndarray, item: PlacedFurniture) -> float:
+    """Distance from ``point`` to a piece's footprint (0 if inside it).
+
+    The point is moved into the box's own axes (undoing its rotation);
+    there the box is axis-aligned and the distance is the length of the
+    part of the offset that sticks out of the half extents.
+    """
+    c, s = cos(item.rotation), sin(item.rotation)
+    dx, dy = point[0] - item.x, point[1] - item.y
+    local_x, local_y = c * dx + s * dy, -s * dx + c * dy
+    half_w, half_d = item.model.half_extents
+    out_x = max(abs(local_x) - half_w, 0.0)
+    out_y = max(abs(local_y) - half_d, 0.0)
+    return float(np.hypot(out_x, out_y))
 
 
 def _door_swing_areas(room: RoomPlan) -> List[_Polygon]:

@@ -1,0 +1,135 @@
+"""Rendering pipeline of the first-person view (placeholders for now).
+
+The plan (see the project presentation) is a deferred renderer:
+
+1. :class:`ShadowMapPass`: render the scene depth from every lamp, so
+   the shading can tell which points each lamp can see.
+2. :class:`GBufferPass`: render the scene once from the camera, storing per
+   pixel its position, normal and PBR material (base colour, metallic,
+   roughness) instead of a final colour.
+3. :class:`PBRShadingPass`: light every pixel of the G-buffer with every
+   lamp (lumens, Kelvin), with the glTF metallic-roughness model and the
+   shadow maps.
+4. :class:`LuxMapPass`: compute the illuminance (lux) on the floor / work
+   plane and show it as a colour map.
+
+None of the passes is implemented yet: :meth:`RenderPass.run` does nothing
+and returns ``None``. Each pass can be switched off (``enabled``), e.g. to
+compare the image with and without shadows: a disabled pass is skipped and
+the next one receives the previous output unchanged. The pipeline still runs every frame in first-person
+mode, so the structure is in place; while it produces no image, the view
+falls back to the Pygame preview renderer (``ui.room_view``).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from time import perf_counter
+from typing import TYPE_CHECKING, Any, List, Optional, Sequence, Tuple
+
+if TYPE_CHECKING:
+    from src.room_input.models import RoomPlan
+    from src.scene.furniture import PlacedFurniture
+    from src.ui.first_person import FirstPersonCamera
+
+
+@dataclass
+class Frame:
+    """Everything a pass needs to render one frame."""
+
+    room: RoomPlan
+    furniture: Sequence[PlacedFurniture]
+    camera: FirstPersonCamera
+    size: Tuple[int, int]  # output image size in pixels
+
+
+class RenderPass:
+    """One stage of the pipeline.
+
+    ``run`` receives the frame and the output of the previous pass and
+    returns its own output (e.g. a texture or an image). Subclasses that
+    are not implemented yet keep this default, which returns ``None``.
+    """
+
+    name = "?"
+    implemented = False
+
+    def __init__(self) -> None:
+        self.enabled = True
+
+    def run(self, frame: Frame, previous: Any) -> Any:
+        return None
+
+
+class ShadowMapPass(RenderPass):
+    """Depth maps of the scene as seen from each lamp."""
+
+    name = "Shadow maps"
+
+
+class GBufferPass(RenderPass):
+    """Geometry buffer: position, normal and material per pixel."""
+
+    name = "G-buffer (deferred)"
+
+
+class PBRShadingPass(RenderPass):
+    """Lighting of the G-buffer with the lamps (metallic-roughness)."""
+
+    name = "PBR shading"
+
+
+class LuxMapPass(RenderPass):
+    """Illuminance (lux) on the floor, as a colour map."""
+
+    name = "Lux map"
+
+
+@dataclass
+class PassReport:
+    """What happened to one pass in the last frame."""
+
+    name: str
+    implemented: bool
+    enabled: bool
+    milliseconds: float  # 0 when the pass was skipped
+
+
+@dataclass
+class RenderPipeline:
+    """Runs the passes in order, each one receiving the previous output."""
+
+    passes: List[RenderPass] = field(
+        default_factory=lambda: [
+            ShadowMapPass(),
+            GBufferPass(),
+            PBRShadingPass(),
+            LuxMapPass(),
+        ]
+    )
+    last_reports: List[PassReport] = field(default_factory=list)
+
+    def run(self, frame: Frame) -> Optional[Any]:
+        """Run every pass; returns the final image, or ``None`` if there is
+        none yet (then the caller draws the preview instead)."""
+        output = None
+        self.last_reports = []
+        for render_pass in self.passes:
+            milliseconds = 0.0
+            if render_pass.enabled:
+                start = perf_counter()
+                output = render_pass.run(frame, output)
+                milliseconds = (perf_counter() - start) * 1000
+            self.last_reports.append(
+                PassReport(
+                    render_pass.name,
+                    render_pass.implemented,
+                    render_pass.enabled,
+                    milliseconds,
+                )
+            )
+        return output
+
+    def toggle(self, index: int) -> None:
+        """Switch pass number ``index`` (0-based) on or off."""
+        self.passes[index].enabled = not self.passes[index].enabled

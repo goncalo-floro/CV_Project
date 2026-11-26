@@ -115,7 +115,7 @@ A barra lateral mostra os objetos de [models/catalog.json](models/catalog.json).
 | Colocar | Arrastar um cartão da barra lateral para a sala |
 | Selecionar | Clicar no móvel (caixa amarela); clicar noutro móvel seleciona esse |
 | Mover | Arrastar o móvel selecionado |
-| Rodar | `Q` / `E` (15°); ângulos onde o móvel colidiria são saltados, por isso dá a volta completa |
+| Rodar | `Q` / `E`: 15° por toque, continua a rodar com a tecla carregada; ângulos onde o móvel colidiria são saltados |
 | Apagar | `Delete`, ou o botão "Apagar" |
 | Desselecionar | Clicar num sítio vazio |
 | Cortar paredes | `C` alterna as paredes viradas para a câmara entre 0.30 m e a altura total |
@@ -126,17 +126,3 @@ com ele. Enquanto se arrasta, o móvel fica **verde** se pode ficar ali e
 um móvel que estava a ser movido volta ao sítio. Um móvel tem de ficar dentro
 do contorno da sala, sem sobrepor outro móvel nem a área de abertura de uma
 porta. Encostar é permitido.
-
-### Acrescentar modelos
-
-1. Pôr o pack numa pasta própria em `models/` (glTF/GLB, **em metros**).
-2. Acrescentar uma entrada em `models/catalog.json` com `id`, `name`, `file`
-   (relativo a `models/`) e, se o ficheiro tiver vários objetos, `node` (nome
-   do nó do glTF; ficam incluídos os seus filhos).
-3. Registar o autor e a licença em [CREDITS.md](CREDITS.md).
-
-Ao carregar, o modelo passa de Y para cima (glTF) a Z para cima, fica centrado
-na origem com a base em z = 0, recebe uma cor por triângulo amostrada da
-textura e é simplificado (agrupamento de vértices numa grelha de 1.5 cm) para o
-desenho em Pygame ser rápido. Os ficheiros originais, com todo o detalhe e as
-texturas PBR, não são alterados.

@@ -173,6 +173,9 @@ def run() -> None:
                 elif event.type == pygame.KEYUP and event.key in _ROTATE_KEYS:
                     if rotate_hold and rotate_hold[0] == _ROTATE_KEYS[event.key]:
                         rotate_hold = None
+                # The key release is not received if the window loses focus.
+                elif event.type == pygame.WINDOWFOCUSLOST:
+                    rotate_hold = None
                 elif event.type == pygame.KEYDOWN and event.key in (
                     pygame.K_DELETE,
                     pygame.K_BACKSPACE,

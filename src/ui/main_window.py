@@ -4,18 +4,22 @@ Layout of the window, from top to bottom:
 
 * header: title, name of the open file, "Abrir projeto" and "Sair" buttons;
 * panel: one line with the room summary and, below it, the 3D room view;
+  on its right, the furniture sidebar (see ``sidebar``);
 * a line with the mouse / keyboard controls (inside the panel, at the bottom);
 * optional boxes drawn over the bottom of the window: a red one with the
   last error and a yellow one with the import warnings.
 """
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
 import pygame
 
 from .camera import OrbitCamera
+from .furniture_editor import FurnitureEditor
 from .room_view import draw_room
+from .sidebar import Sidebar
 
 
 # Works both as ``python src/main.py`` and as ``python -m src.main``.
@@ -38,25 +42,55 @@ ERROR_COLOR = (120, 45, 50)
 WARNING_COLOR = (112, 84, 28)
 # The window lists at most this many warnings; the console has them all.
 MAX_WARNINGS_SHOWN = 4
+SIDEBAR_WIDTH = 270
+
+
+@dataclass
+class WindowLayout:
+    """Where each part of the window goes, for a given window size."""
+
+    open_button: pygame.Rect
+    exit_button: pygame.Rect
+    panel: pygame.Rect  # summary line + 3D view + controls line
+    room_area: pygame.Rect  # the 3D view inside the panel
+    sidebar: pygame.Rect
 
 
 class MainWindow:
     """Draws the whole window each frame and remembers clickable areas."""
 
-    def __init__(self) -> None:
+    def __init__(self, sidebar: Sidebar) -> None:
         # ``Font(None, size)`` uses Pygame's built-in default font.
         self.title_font = pygame.font.Font(None, 40)
         self.body_font = pygame.font.Font(None, 24)
         self.small_font = pygame.font.Font(None, 19)
         self.error_font = pygame.font.Font(None, 21)
+        self.sidebar = sidebar
+        # Walls in front of the camera cut low (toggled with C).
+        self.cut_walls = True
         # Clickable area of the warnings box, or None when it is not shown.
         self.warning_rect: Optional[pygame.Rect] = None
 
-    def button_rects(self, screen_width: int) -> Tuple[pygame.Rect, pygame.Rect]:
-        """Rectangles of the ``(open, exit)`` buttons, aligned to the right edge."""
-        exit_rect = pygame.Rect(max(16, screen_width - 104), 20, 80, 44)
+    def layout(self, size: Tuple[int, int]) -> WindowLayout:
+        """Rectangles of every part of the window for a window of ``size``.
+
+        ``max(1, ...)`` keeps the sizes valid when the window is tiny.
+        """
+        width, height = size
+        exit_rect = pygame.Rect(max(16, width - 104), 20, 80, 44)
         open_rect = pygame.Rect(max(16, exit_rect.left - 172), 20, 160, 44)
-        return open_rect, exit_rect
+        panel = pygame.Rect(
+            28, 102, max(1, width - 56 - SIDEBAR_WIDTH - 16), max(1, height - 126)
+        )
+        sidebar = pygame.Rect(panel.right + 16, 102, SIDEBAR_WIDTH, panel.height)
+        # The 3D view sits between the summary line and the controls line.
+        room_area = pygame.Rect(
+            panel.left + 20,
+            panel.top + 54,
+            max(0, panel.width - 40),
+            max(0, panel.height - 92),
+        )
+        return WindowLayout(open_rect, exit_rect, panel, room_area, sidebar)
 
     def draw(
         self,
@@ -65,7 +99,7 @@ class MainWindow:
         current_path: Path,
         error_message: Optional[str],
         camera: OrbitCamera,
-        button_rects: Tuple[pygame.Rect, pygame.Rect],
+        editor: FurnitureEditor,
         show_warnings: bool = True,
     ) -> None:
         """Draw one full frame of the window.
@@ -76,9 +110,10 @@ class MainWindow:
             current_path: File whose name is shown under the title.
             error_message: Last error, shown in a red box (``None``: no box).
             camera: Camera used to draw the 3D view.
-            button_rects: ``(open, exit)`` rectangles from :meth:`button_rects`.
+            editor: Furniture of the room, selection and dragged piece.
             show_warnings: Whether to show the warnings box (if any).
         """
+        layout = self.layout(screen.get_size())
         # Header.
         screen.fill(BACKGROUND_COLOR)
         screen.blit(
@@ -90,33 +125,42 @@ class MainWindow:
             (30, 66),
         )
         self._draw_button(
-            screen, button_rects[0], "Abrir projeto", BUTTON_COLOR, BUTTON_HOVER_COLOR
+            screen, layout.open_button, "Abrir projeto", BUTTON_COLOR, BUTTON_HOVER_COLOR
         )
         self._draw_button(
-            screen, button_rects[1], "Sair", EXIT_COLOR, EXIT_HOVER_COLOR
+            screen, layout.exit_button, "Sair", EXIT_COLOR, EXIT_HOVER_COLOR
         )
 
-        # Panel that fills the rest of the window (``max(1, ...)`` keeps
-        # the size valid when the window is tiny).
-        panel = pygame.Rect(
-            28,
-            102,
-            max(1, screen.get_width() - 56),
-            max(1, screen.get_height() - 126),
-        )
+        panel = layout.panel
         pygame.draw.rect(screen, PANEL_COLOR, panel, border_radius=12)
 
         if room is not None:
-            self._draw_room_summary(screen, panel, room, camera)
+            self._draw_room_summary(screen, panel, room)
+            # Clip to the view's box: when zoomed or panned, the room must
+            # not spill over the summary, the controls line or the sidebar.
+            previous_clip = screen.get_clip()
+            screen.set_clip(layout.room_area)
+            draw_room(
+                screen,
+                room,
+                layout.room_area,
+                camera,
+                editor.views(),
+                self.cut_walls,
+            )
+            screen.set_clip(previous_clip)
         else:
             message = self.body_font.render(
                 "Abre um ficheiro DXF para visualizar a sala.", True, SUBTITLE_COLOR
             )
             screen.blit(message, message.get_rect(center=panel.center))
 
+        self.sidebar.draw(screen, layout.sidebar, editor.selected)
+
         controls = (
-            "Botão esquerdo: mover a vista   |   Botão direito: orbitar"
-            "   |   Roda: zoom   |   R: repor vista"
+            "Esquerdo: mover a vista ou um móvel  |  Direito: orbitar  |  "
+            "Roda: zoom  |  R: repor vista  |  C: cortar paredes  |  "
+            "Q/E: rodar  |  Delete: apagar  |  Esc: cancelar/desselecionar"
         )
         screen.blit(
             self.small_font.render(controls, True, SUBTITLE_COLOR),
@@ -157,9 +201,8 @@ class MainWindow:
         screen: pygame.Surface,
         panel: pygame.Rect,
         room: RoomPlan,
-        camera: OrbitCamera,
     ) -> None:
-        """Draw the summary line (sizes, area, counts) and the 3D view below it."""
+        """Draw the summary line (sizes, area, counts) at the top of the panel."""
         min_x, min_y, max_x, max_y = room.bounds
         summary = (
             "Dimensões: {:.2f} x {:.2f} m   |   Área: {:.2f} m²"
@@ -178,15 +221,6 @@ class MainWindow:
             self.body_font.render(summary, True, TEXT_COLOR),
             (panel.left + 20, panel.top + 16),
         )
-        # Area of the panel left for the 3D view (between the summary line
-        # and the controls line).
-        room_area = pygame.Rect(
-            panel.left + 20,
-            panel.top + 54,
-            max(0, panel.width - 40),
-            max(0, panel.height - 92),
-        )
-        draw_room(screen, room, room_area, camera)
 
     def _draw_box(
         self,

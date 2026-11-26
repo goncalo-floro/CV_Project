@@ -1,0 +1,216 @@
+"""Furniture placed in the room and the collision rules for placing it.
+
+Every piece of furniture stands on the floor, so collisions are tested in
+2D, on the floor plane: each piece is represented by its footprint, the
+rectangle of its bounding box seen from above (its *collision box*),
+rotated with the piece. A position is valid when:
+
+* the footprint is entirely inside the floor outline (it may touch the
+  walls but not go through them), and
+* it does not overlap the footprint of another piece, nor the area a door
+  needs to swing open.
+
+Touching is allowed: the footprints are shrunk by :data:`_CONTACT_GAP`
+before testing, so pieces can stand flush against a wall or each other.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from math import cos, sin
+from typing import TYPE_CHECKING, Iterable, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+from .catalog import FurnitureModel
+
+if TYPE_CHECKING:
+    from src.room_input.models import RoomPlan
+
+
+# Overlaps smaller than this (1 mm) are ignored, so flush contact is valid.
+_CONTACT_GAP = 0.001
+_Polygon = np.ndarray  # (K, 2) convex or simple polygon, metres
+
+
+@dataclass(eq=False)
+class PlacedFurniture:
+    """One piece of furniture in the room.
+
+    Attributes:
+        model: The catalogue model it is an instance of.
+        x, y: Floor position of the footprint centre, in metres.
+        rotation: Rotation around the vertical axis, in radians.
+    """
+
+    model: FurnitureModel
+    x: float
+    y: float
+    rotation: float = 0.0
+
+    def footprint(self) -> _Polygon:
+        """The collision box seen from above: 4 corners, counter-clockwise."""
+        return footprint(self.model, self.x, self.y, self.rotation)
+
+    def world_vertices(self) -> np.ndarray:
+        """Model vertices rotated and moved to the piece's position."""
+        c, s = cos(self.rotation), sin(self.rotation)
+        rotation = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+        return self.model.vertices @ rotation.T + (self.x, self.y, 0.0)
+
+    def box_corners(self) -> List[Tuple[float, float, float]]:
+        """The 8 corners of the 3D collision box (bottom 4, then top 4)."""
+        height = self.model.size[2]
+        corners = self.footprint().tolist()
+        return [(x, y, 0.0) for x, y in corners] + [
+            (x, y, height) for x, y in corners
+        ]
+
+
+def footprint(model: FurnitureModel, x: float, y: float, rotation: float) -> _Polygon:
+    """Footprint corners of ``model`` placed at ``(x, y)`` with ``rotation``."""
+    half_w, half_d = model.half_extents
+    local = np.array(
+        [[-half_w, -half_d], [half_w, -half_d], [half_w, half_d], [-half_w, half_d]]
+    )
+    c, s = cos(rotation), sin(rotation)
+    return local @ np.array([[c, s], [-s, c]]) + (x, y)
+
+
+class FurnitureLayout:
+    """The furniture of one room, with the rules for where it can go."""
+
+    def __init__(self, room: RoomPlan) -> None:
+        self.room = room
+        self.items: List[PlacedFurniture] = []
+        self._outline = np.asarray(room.vertices, dtype=np.float64)
+        self._door_areas = _door_swing_areas(room)
+
+    def can_place(
+        self,
+        model: FurnitureModel,
+        x: float,
+        y: float,
+        rotation: float,
+        ignore: Optional[PlacedFurniture] = None,
+    ) -> bool:
+        """Whether ``model`` fits at ``(x, y, rotation)``.
+
+        ``ignore`` is left out of the test: it is the piece being moved,
+        which must not collide with its own old position.
+        """
+        box = _shrink(footprint(model, x, y, rotation), _CONTACT_GAP)
+        if not _inside_polygon(box, self._outline):
+            return False
+        obstacles: Iterable[_Polygon] = self._door_areas + [
+            item.footprint() for item in self.items if item is not ignore
+        ]
+        return not any(_convex_overlap(box, other) for other in obstacles)
+
+    def add(self, item: PlacedFurniture) -> None:
+        self.items.append(item)
+
+    def remove(self, item: PlacedFurniture) -> None:
+        self.items.remove(item)
+
+
+def _door_swing_areas(room: RoomPlan) -> List[_Polygon]:
+    """Square in front of every door, where its leaf swings (kept free).
+
+    It matches the swing arc drawn on the floor: ``width`` metres along the
+    wall and ``width`` metres into the room.
+    """
+    areas = []
+    for door in room.doors:
+        wall = room.walls[door.wall_index]
+        nx, ny = room.interior_normal(door.wall_index)
+        start = np.array(wall.point_at(door.start))
+        end = np.array(wall.point_at(door.end))
+        depth = np.array((nx, ny)) * door.width
+        areas.append(np.array([start, end, end + depth, start + depth]))
+    return areas
+
+
+def _shrink(rectangle: _Polygon, distance: float) -> _Polygon:
+    """Move each corner of a rectangle ``distance`` towards its centre (per axis)."""
+    center = rectangle.mean(axis=0)
+    # The two edge directions of the rectangle, normalised.
+    u = rectangle[1] - rectangle[0]
+    v = rectangle[3] - rectangle[0]
+    u /= max(np.linalg.norm(u), 1e-12)
+    v /= max(np.linalg.norm(v), 1e-12)
+    offsets = rectangle - center
+    du = np.sign(offsets @ u)[:, None] * u * distance
+    dv = np.sign(offsets @ v)[:, None] * v * distance
+    return rectangle - du - dv
+
+
+def _inside_polygon(box: _Polygon, outline: _Polygon) -> bool:
+    """Whether the convex ``box`` lies entirely inside the simple polygon ``outline``.
+
+    All its corners must be inside, and no box edge may cross an outline
+    edge (in a concave room the corners can all be inside while a wall
+    corner pokes into the box).
+    """
+    if not all(_point_in_polygon(point, outline) for point in box):
+        return False
+    box_edges = list(zip(box, np.roll(box, -1, axis=0)))
+    outline_edges = list(zip(outline, np.roll(outline, -1, axis=0)))
+    if any(
+        _segments_cross(a, b, c, d) for a, b in box_edges for c, d in outline_edges
+    ):
+        return False
+    # A wall corner strictly inside the box (box edges then cross nothing
+    # only if the corner is a spike, but check anyway).
+    return not any(_point_in_convex(point, box) for point in outline)
+
+
+def _point_in_polygon(point: Sequence[float], polygon: _Polygon) -> bool:
+    """Even-odd ray casting test (a ray towards +x counts edge crossings)."""
+    x, y = point
+    inside = False
+    for (x1, y1), (x2, y2) in zip(polygon, np.roll(polygon, -1, axis=0)):
+        if (y1 > y) != (y2 > y):
+            crossing_x = x1 + (y - y1) * (x2 - x1) / (y2 - y1)
+            if crossing_x > x:
+                inside = not inside
+    return inside
+
+
+def _point_in_convex(point: Sequence[float], polygon: _Polygon) -> bool:
+    """Whether ``point`` is strictly inside a convex polygon (any winding)."""
+    signs = []
+    for a, b in zip(polygon, np.roll(polygon, -1, axis=0)):
+        signs.append(_cross(b - a, np.asarray(point) - a))
+    return all(s > 0 for s in signs) or all(s < 0 for s in signs)
+
+
+def _cross(u: np.ndarray, v: np.ndarray) -> float:
+    return float(u[0] * v[1] - u[1] * v[0])
+
+
+def _segments_cross(a, b, c, d) -> bool:
+    """Whether segments ab and cd cross at a point inside both (not just touch)."""
+    d1 = _cross(b - a, c - a)
+    d2 = _cross(b - a, d - a)
+    d3 = _cross(d - c, a - c)
+    d4 = _cross(d - c, b - c)
+    return d1 * d2 < 0 and d3 * d4 < 0
+
+
+def _convex_overlap(first: _Polygon, second: _Polygon) -> bool:
+    """Separating axis test for two convex polygons.
+
+    Two convex shapes are apart if, along the normal of one of their
+    edges, their projections do not overlap. If no such axis exists they
+    overlap. Projections that only touch count as apart.
+    """
+    for polygon in (first, second):
+        for a, b in zip(polygon, np.roll(polygon, -1, axis=0)):
+            edge = b - a
+            axis = np.array((-edge[1], edge[0]))
+            p1 = first @ axis
+            p2 = second @ axis
+            if p1.max() <= p2.min() or p2.max() <= p1.min():
+                return False
+    return True

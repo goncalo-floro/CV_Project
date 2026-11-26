@@ -16,12 +16,16 @@ import pygame
 # (everything lives inside the ``src`` package).
 if __package__ and __package__.startswith("src."):
     from ..room_input import RoomInputError, RoomPlan, load_dxf
+    from ..scene.catalog import CatalogError, load_catalog
 else:
     from room_input import RoomInputError, RoomPlan, load_dxf
+    from scene.catalog import CatalogError, load_catalog
 
 from .camera import OrbitCamera
 from .file_dialog import FileDialogError, choose_dxf_file
+from .furniture_editor import FurnitureEditor
 from .main_window import MainWindow
+from .sidebar import Sidebar
 
 
 # Room shown when the application starts: <project>/files/sala_simples.dxf.
@@ -69,21 +73,34 @@ def _report_warnings(path: Path, room: RoomPlan) -> None:
 def run() -> None:
     """Open the window and run the application until the user quits.
 
-    Controls: left drag pans, right drag orbits, the mouse wheel zooms,
-    ``R`` resets the view and ``Esc`` (or the "Sair" button) quits. The
-    "Abrir projeto" button opens a file dialog to load another DXF.
+    Controls: left drag pans, right drag orbits, the mouse wheel zooms and
+    ``R`` resets the view. The "Abrir projeto" button opens a file dialog
+    to load another DXF; the "Sair" button (or closing the window) quits.
+
+    Furniture: drag a card from the sidebar into the room to place a piece;
+    click a piece to select it and drag it to move it; ``Q`` / ``E``
+    rotate it and ``Delete`` (or the sidebar button) removes it. ``Esc``
+    cancels a drag or clears the selection.
     """
     pygame.init()
     try:
         screen = pygame.display.set_mode(initial_window_size(), pygame.RESIZABLE)
         pygame.display.set_caption("Interior Design Simulator")
-        window = MainWindow()
         camera = OrbitCamera()
+        editor = FurnitureEditor()
         clock = pygame.time.Clock()
 
         # --- Application state -------------------------------------------
         current_path = DEFAULT_ROOM_PATH  # file shown in the title area
         error_message = None  # last load error, shown in a red box
+        try:
+            models, catalog_warnings = load_catalog()
+        except CatalogError as error:
+            models, catalog_warnings = [], []
+            error_message = str(error)
+        for warning in catalog_warnings:
+            print("Aviso (catálogo): {}".format(warning))
+        window = MainWindow(Sidebar(models))
         show_warnings = True  # the warnings box can be closed by clicking it
         try:
             room = load_dxf(current_path)
@@ -94,16 +111,17 @@ def run() -> None:
             )
         else:
             _report_warnings(current_path, room)
+        editor.set_room(room)
 
         running = True
-        # "pan" while the left button is held, "orbit" while the right one
-        # is held, None otherwise.
+        # "pan" while the left button pans, "furniture" while it drags a
+        # piece, "orbit" while the right one is held, None otherwise.
         drag_mode = None
 
         # --- Main loop: handle events, then redraw ------------------------
         while running:
-            # (open_rect, exit_rect); recomputed because the window can resize.
-            button_rects = window.button_rects(screen.get_width())
+            # Recomputed every frame because the window can be resized.
+            layout = window.layout(screen.get_size())
             for event in pygame.event.get():
                 # Window resized (different events depending on the platform
                 # and Pygame version, so all of them are handled).
@@ -117,21 +135,39 @@ def run() -> None:
                     else:
                         width, height = event.x, event.y
                     screen = _resize_screen(screen, width, height)
-                    button_rects = window.button_rects(screen.get_width())
+                    layout = window.layout(screen.get_size())
                 elif event.type in (pygame.WINDOWMAXIMIZED, pygame.WINDOWRESTORED):
                     width, height = pygame.display.get_window_size()
                     screen = _resize_screen(screen, width, height)
-                    button_rects = window.button_rects(screen.get_width())
+                    layout = window.layout(screen.get_size())
 
-                # Quit: window close button or Esc.
+                # Quit: window close button (the "Sair" button is below).
                 elif event.type == pygame.QUIT:
                     running = False
+
+                # Esc: cancel the furniture drag or clear the selection.
                 elif event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
-                    running = False
+                    if editor.cancel():
+                        drag_mode = None
 
                 # R: put the camera back in its initial position.
                 elif event.type == pygame.KEYDOWN and event.key == pygame.K_r:
                     camera.reset()
+
+                # C: show the walls in front of the camera cut low / full height.
+                elif event.type == pygame.KEYDOWN and event.key == pygame.K_c:
+                    window.cut_walls = not window.cut_walls
+
+                # Q / E: rotate the selected (or dragged) piece; Delete: remove it.
+                elif event.type == pygame.KEYDOWN and event.key == pygame.K_q:
+                    editor.rotate(-1)
+                elif event.type == pygame.KEYDOWN and event.key == pygame.K_e:
+                    editor.rotate(1)
+                elif event.type == pygame.KEYDOWN and event.key in (
+                    pygame.K_DELETE,
+                    pygame.K_BACKSPACE,
+                ):
+                    editor.delete_selected()
 
                 # Left click: warnings box, buttons, or start panning.
                 elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
@@ -140,10 +176,10 @@ def run() -> None:
                     ):
                         show_warnings = False  # clicking the box closes it
                         continue
-                    if button_rects[1].collidepoint(event.pos):  # "Sair"
+                    if layout.exit_button.collidepoint(event.pos):  # "Sair"
                         running = False
                         break
-                    if button_rects[0].collidepoint(event.pos):  # "Abrir projeto"
+                    if layout.open_button.collidepoint(event.pos):  # "Abrir projeto"
                         try:
                             selected_path = choose_dxf_file()
                         except FileDialogError as error:
@@ -165,30 +201,55 @@ def run() -> None:
                             error_message = None
                             show_warnings = True
                             _report_warnings(current_path, room)
+                            editor.set_room(room)
                             camera.reset()
+                    elif layout.sidebar.collidepoint(event.pos):
+                        if window.sidebar.delete_button_at(event.pos):
+                            editor.delete_selected()
+                        else:
+                            model = window.sidebar.model_at(event.pos)
+                            if model is not None and room is not None:
+                                editor.start_new(model)
+                                drag_mode = "furniture"
+                    elif (
+                        room is not None
+                        and layout.room_area.collidepoint(event.pos)
+                        and editor.press(event.pos, camera)
+                    ):
+                        drag_mode = "furniture"  # clicked a piece: move it
                     else:
                         drag_mode = "pan"
 
                 # Right button held: orbit the camera.
                 elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 3:
-                    drag_mode = "orbit"
+                    if drag_mode != "furniture":  # never interrupt a piece drag
+                        drag_mode = "orbit"
                 elif (
                     event.type == pygame.MOUSEBUTTONUP
                     and event.button in (1, 3)
                 ):
-                    drag_mode = None
+                    # Releasing the right button does not drop a dragged piece.
+                    if drag_mode == "furniture" and event.button == 1:
+                        editor.release()
+                    if drag_mode != "furniture" or event.button == 1:
+                        drag_mode = None
 
                 # Mouse moved while dragging: ``event.rel`` is the movement in
                 # pixels since the previous event.
                 elif event.type == pygame.MOUSEMOTION and drag_mode:
-                    if drag_mode == "orbit":
+                    if drag_mode == "furniture":
+                        editor.move(event.pos, layout.room_area, camera)
+                    elif drag_mode == "orbit":
                         camera.orbit(*event.rel)
                     else:
                         camera.pan(*event.rel)
 
                 # Wheel: ``event.y`` is +1 per notch up (zoom in), -1 down.
                 elif event.type == pygame.MOUSEWHEEL:
-                    camera.zoom_by(event.y)
+                    if layout.sidebar.collidepoint(pygame.mouse.get_pos()):
+                        window.sidebar.scroll_by(event.y)  # scroll the catalogue
+                    else:
+                        camera.zoom_by(event.y)
 
             # Redraw everything from scratch every frame.
             window.draw(
@@ -197,7 +258,7 @@ def run() -> None:
                 current_path,
                 error_message,
                 camera,
-                button_rects,
+                editor,
                 show_warnings,
             )
             pygame.display.flip()  # show the finished frame

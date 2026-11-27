@@ -5,7 +5,8 @@ Simulador de interiores com medidas reais, entrada de divisões e planeamento de
 ## Como correr
 
 Requer Python 3. Dependências (`requirements.txt`): Pygame (janela), NumPy e
-PyGLM (matemática vetorial e matrizes) e ezdxf (leitura de DXF do AutoCAD).
+PyGLM (matemática vetorial e matrizes), ezdxf (leitura de DXF do AutoCAD),
+Trimesh (modelos glTF) e Pillow (texturas).
 
 **Windows (PowerShell):**
 
@@ -31,6 +32,8 @@ python3 src/main.py
 CV_Project/
 ├── presentations/  # Apresentação do projeto
 ├── files/          # Exemplos de entrada
+├── models/         # Modelos 3D (glTF), uma pasta por pack/objeto
+│   └── catalog.json      # Objetos que aparecem na barra lateral
 ├── src/
 │   ├── main.py     # Ponto de entrada da aplicação
 │   ├── room_input/
@@ -38,15 +41,23 @@ CV_Project/
 │   │   ├── geometry.py   # Ordenação e validação das paredes e aberturas
 │   │   ├── models.py     # Wall, Opening e RoomPlan
 │   │   └── errors.py     # Erros de importação
-│   ├── scene/      # Modelo e geometria da divisão
-│   ├── rendering/  # Renderização e iluminação
+│   ├── scene/
+│   │   ├── catalog.py    # Leitura do catálogo e dos modelos glTF (Trimesh)
+│   │   └── furniture.py  # Móveis colocados e caixas de colisão
+│   ├── rendering/
+│   │   └── pipeline.py   # Pipeline da primeira pessoa (fases por implementar)
 │   └── ui/
-│       ├── application.py # Ciclo e eventos da aplicação
-│       ├── camera.py      # Órbita, zoom; matrizes de vista/projeção (PyGLM)
-│       ├── file_dialog.py # Seletor de ficheiros
-│       ├── main_window.py # Janela e controlos
-│       └── room_view.py   # Desenho da sala
+│       ├── application.py      # Ciclo e eventos da aplicação
+│       ├── camera.py           # Órbita, zoom; matrizes de vista/projeção (PyGLM)
+│       ├── file_dialog.py      # Seletor de ficheiros
+│       ├── first_person.py     # Câmara em primeira pessoa, andar e colisões
+│       ├── furniture_editor.py # Colocar, selecionar, mover, rodar e apagar móveis
+│       ├── main_window.py      # Janela e controlos
+│       ├── pipeline_panel.py   # Painel com as fases da pipeline
+│       ├── room_view.py        # Desenho da sala e dos móveis (vista de cima e 1.ª pessoa)
+│       └── sidebar.py          # Barra lateral com o catálogo
 ├── requirements.txt
+├── CREDITS.md      # Autores e licenças dos modelos/texturas externos
 └── README.md
 ```
 
@@ -97,3 +108,50 @@ Só impedem o carregamento os problemas que não deixam haver sala: ficheiro
 ilegível, sem unidades, ou paredes que não formam um contorno fechado e simples.
 Tudo o resto é **aviso**: o elemento com problema é ignorado (ou corrigido) e o
 resto da sala é carregado.
+
+## Mobiliário
+
+A barra lateral mostra os objetos de [models/catalog.json](models/catalog.json).
+
+| Ação | Como |
+|------|------|
+| Colocar | Arrastar um cartão da barra lateral para a sala |
+| Selecionar | Clicar no móvel (caixa amarela); clicar noutro móvel seleciona esse |
+| Mover | Arrastar o móvel selecionado |
+| Rodar | `Q` / `E`: 15° por toque, continua a rodar com a tecla carregada; ângulos onde o móvel colidiria são saltados |
+| Apagar | `Delete`, ou o botão "Apagar" |
+| Desselecionar | Clicar num sítio vazio |
+| Cortar paredes | `C` alterna as paredes viradas para a câmara entre 0.30 m e a altura total |
+
+Cada móvel tem uma **caixa de colisão**: a caixa envolvente do modelo, rodada
+com ele. Enquanto se arrasta, o móvel fica **verde** se pode ficar ali e
+**vermelho** se não pode. Nesse caso, ao largar, um móvel novo é descartado e
+um móvel que estava a ser movido volta ao sítio. Um móvel tem de ficar dentro
+do contorno da sala, sem sobrepor outro móvel nem a área de abertura de uma
+porta. Encostar é permitido.
+
+## Primeira pessoa
+
+A pessoa aparece no editor como um **círculo amarelo** (com um traço para onde
+está virada). Arrasta-se como um móvel, mas não se seleciona, roda nem apaga.
+Tem caixa de colisão: os móveis não podem ficar em cima dela e ela não pode ir
+para cima deles (fica vermelha). Ao carregar uma sala, é posta num sítio livre
+de onde se vê a maior parte da sala.
+
+O botão **Primeira pessoa** põe-nos nessa posição, à altura dos olhos
+(1.60 m), com perspetiva; **Voltar** regressa ao editor, com o círculo onde a pessoa parou.
+
+| Ação | Como |
+|------|------|
+| Andar | `W` `A` `S` `D` ou setas (`Shift` para correr) |
+| Olhar à volta | Arrastar o rato na vista |
+
+O corpo é um círculo de 25 cm de raio: não atravessa paredes nem móveis e
+desliza ao longo deles.
+
+Em cada frame corre a pipeline de [src/rendering/pipeline.py](src/rendering/pipeline.py)
+(Shadow maps → G-buffer → PBR shading → Lux map). Por agora as fases são
+*placeholders*: não produzem imagem, e a vista mostra a pré-visualização feita
+com Pygame. O painel à direita lista as fases e o estado de cada uma; clicar
+numa fase liga-a ou desliga-a (uma fase desligada é saltada e a seguinte recebe
+o resultado da anterior).

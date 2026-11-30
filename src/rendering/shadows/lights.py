@@ -77,3 +77,11 @@ def spot_view_projection(
 ) -> glm.mat4:
     """The single matrix the shaders use: world -> light clip space."""
     return spot_projection_matrix(light, near) * spot_view_matrix(light)
+
+def spot_texel_size(light: SpotLight, resolution: int) -> float:
+    """The size of one texel in metres at the light's far plane.
+
+    This is used to decide whether a shadow map is detailed enough for a
+    given light. The far plane is the worst case because it is the largest
+    area projected onto the same number of texels."""
+    return 2 * glm.tan(glm.radians(light.outer_angle_deg)) / resolution

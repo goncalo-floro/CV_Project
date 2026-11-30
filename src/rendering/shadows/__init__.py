@@ -14,6 +14,7 @@ from .lights import (
     SHADOW_NEAR_M,
     SpotLight,
     spot_projection_matrix,
+    spot_texel_size,
     spot_view_matrix,
     spot_view_projection,
 )
@@ -26,6 +27,7 @@ __all__ = [
     "SpotShadowMap",
     "glsl_library",
     "spot_projection_matrix",
+    "spot_texel_size",
     "spot_view_matrix",
     "spot_view_projection",
 ]

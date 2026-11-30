@@ -11,7 +11,7 @@ import moderngl
 
 from ._resources import load_shader
 from .casters import ShadowCaster
-from .lights import SpotLight, spot_view_projection
+from .lights import SpotLight, spot_texel_size, spot_view_projection
 
 DEFAULT_RESOLUTION = 1024  # texels per side (00_teoria.md, section 6)
 
@@ -38,6 +38,8 @@ class SpotShadowMap:
         )
         self.depth_texture, self.framebuffer = self._create_framebuffer()
         self.light_view_projection = glm.mat4(1.0)
+        self.texel_size = 0.0
+        self.cull_front_faces = True
         # One VertexArray per caster, created on first use (see _depth_vao).
         self._vaos: Dict[int, moderngl.VertexArray] = {}
 
@@ -48,16 +50,21 @@ class SpotShadowMap:
         reflective shadow maps) is a local change."""
         size = (self.resolution, self.resolution)
         depth_texture = self.ctx.depth_texture(size)
+        depth_texture.compare_func = ""
+        depth_texture.filter = (moderngl.NEAREST, moderngl.NEAREST)
+        depth_texture.repeat_x = False
+        depth_texture.repeat_y = False
         framebuffer = self.ctx.framebuffer(depth_attachment=depth_texture)
         return depth_texture, framebuffer
 
     def render(self, light: SpotLight, casters: Iterable[ShadowCaster]) -> None:
         """Draw every caster's depth, seen from ``light``, into the texture."""
         self.light_view_projection = spot_view_projection(light)
+        self.texel_size = spot_texel_size(light, self.resolution)
         self.framebuffer.use()
         self.framebuffer.clear(depth=1.0)
         self.ctx.enable(moderngl.DEPTH_TEST|moderngl.CULL_FACE)
-        self.ctx.cull_face = 'front'
+        self.ctx.cull_face = 'front' if self.cull_front_faces else 'back'
         self.program['u_light_vp'].write(self.light_view_projection)
 
         for caster in casters:

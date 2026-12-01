@@ -1,0 +1,123 @@
+"""First-person camera: walking around the room at eye height.
+
+The camera is the eyes of the room's :class:`Player` (the yellow circle
+in the editor): it stands at the player's floor position with the eyes
+:data:`EYE_HEIGHT` metres above the floor, looks in the player's ``yaw``
+direction and tilts up / down with its own ``pitch``. Walking moves the
+player, so back in the editor the circle is where the walk ended. Unlike
+the orbit camera it uses a perspective projection: things farther away
+look smaller.
+
+The body is the player's collision circle. A move is only accepted if
+that circle stays inside the room and out of every piece of furniture
+(see :meth:`FurnitureLayout.can_stand`). When the full move is blocked,
+the camera tries to move along X only and then along Y only, so it slides
+along walls and furniture instead of stopping dead.
+"""
+
+from __future__ import annotations
+
+from math import cos, hypot, radians, sin
+from typing import TYPE_CHECKING, Optional, Tuple
+
+import glm
+import numpy as np
+import pygame
+
+if __package__ and __package__.startswith("src."):
+    from ..scene.furniture import Player
+else:
+    from scene.furniture import Player
+
+if TYPE_CHECKING:
+    from src.scene.furniture import FurnitureLayout
+
+
+EYE_HEIGHT = 1.6  # metres above the floor
+WALK_SPEED = 1.4  # metres per second
+RUN_SPEED = 2.8  # with Shift held
+LOOK_SPEED = 0.004  # radians per pixel of mouse movement
+FIELD_OF_VIEW = 70.0  # vertical, in degrees
+NEAR_PLANE = 0.05  # metres: anything closer to the eye is cut away
+FAR_PLANE = 200.0
+_MAX_PITCH = radians(80)
+_START_PITCH = radians(-15)  # looking slightly down when entering
+
+
+class FirstPersonCamera:
+    """The player's eyes: perspective matrices, looking and walking."""
+
+    def __init__(self) -> None:
+        self.player = Player()  # replaced by the room's player in enter()
+        self.pitch = 0.0  # 0 = level, positive = looking up
+
+    def enter(self, layout: FurnitureLayout) -> None:
+        """Look through the eyes of the room's player, slightly down (so the
+        floor is in view). The position is wherever the player is."""
+        self.player = layout.player
+        self.pitch = _START_PITCH
+
+    # --- Input -------------------------------------------------------------
+
+    def look(self, dx: float, dy: float) -> None:
+        """Turn by a mouse movement of ``(dx, dy)`` pixels."""
+        self.player.yaw -= dx * LOOK_SPEED  # mouse right = turn right (clockwise)
+        self.pitch = max(-_MAX_PITCH, min(_MAX_PITCH, self.pitch - dy * LOOK_SPEED))
+
+    def walk(
+        self,
+        forward: float,
+        right: float,
+        seconds: float,
+        running: bool,
+        layout: FurnitureLayout,
+    ) -> None:
+        """Move ``forward`` / ``right`` (each -1, 0 or 1) for ``seconds``.
+
+        Movement is horizontal (looking up or down does not make you fly)
+        and stopped by walls and furniture, sliding along them.
+        """
+        if forward == 0 and right == 0:
+            return
+        player = self.player
+        length = hypot(forward, right)
+        speed = (RUN_SPEED if running else WALK_SPEED) * seconds / length
+        # Forward is the yaw direction; right is 90 degrees clockwise of it.
+        fx, fy = cos(player.yaw), sin(player.yaw)
+        dx = (forward * fx + right * fy) * speed
+        dy = (forward * fy - right * fx) * speed
+        for step_x, step_y in ((dx, dy), (dx, 0.0), (0.0, dy)):
+            x, y = player.x + step_x, player.y + step_y
+            if layout.can_stand(x, y, player.radius):
+                player.x, player.y = x, y
+                return
+
+    # --- Matrices ----------------------------------------------------------
+
+    @property
+    def eye(self) -> Tuple[float, float, float]:
+        return (self.player.x, self.player.y, EYE_HEIGHT)
+
+    def forward(self) -> glm.dvec3:
+        """Unit vector in the looking direction."""
+        yaw = self.player.yaw
+        return glm.dvec3(
+            cos(self.pitch) * cos(yaw),
+            cos(self.pitch) * sin(yaw),
+            sin(self.pitch),
+        )
+
+    def view_matrix(self) -> np.ndarray:
+        """World -> camera space (camera looks down its -Z axis, Y up)."""
+        eye = glm.dvec3(*self.eye)
+        view = glm.lookAt(eye, eye + self.forward(), glm.dvec3(0.0, 0.0, 1.0))
+        return np.array(view, dtype=np.float64)
+
+    def projection_matrix(self, area: pygame.Rect) -> Optional[np.ndarray]:
+        """Perspective projection for a view of the size of ``area``."""
+        if area.width <= 0 or area.height <= 0:
+            return None
+        projection = glm.perspective(
+            radians(FIELD_OF_VIEW), area.width / area.height, NEAR_PLANE, FAR_PLANE
+        )
+        return np.array(projection, dtype=np.float64)

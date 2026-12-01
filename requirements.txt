@@ -3,3 +3,5 @@ numpy>=1.24
 PyGLM>=2.7
 ezdxf>=1.1
 moderngl>=5.13
+trimesh>=4.0
+pillow>=10.0

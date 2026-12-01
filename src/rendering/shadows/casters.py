@@ -25,6 +25,16 @@ class ShadowCaster(Protocol):
         indices: GPU buffer of ``uint32`` triangle indices, or ``None`` when
             the positions are already a plain list of triangles.
         model: Local -> world matrix (world: metres, Z up).
+
+    Optional attribute (read with ``getattr``, so it is not required):
+        cull_front_faces: ``False`` for meshes that are not closed solids
+            (single panels, the simplified catalogue furniture): culling
+            their front faces would delete parts of them from the shadow
+            map, so they are drawn from both sides. Default ``True``.
+
+    Objects that let light through (glass) are simply not given to the
+    shadow map, or give only their opaque triangles in ``indices``
+    (``rendering.gpu_scene`` does the latter).
     """
 
     positions: moderngl.Buffer

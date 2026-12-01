@@ -51,8 +51,8 @@ class SpotShadowMap:
         reflective shadow maps) is a local change."""
         size = (self.resolution, self.resolution)
         depth_texture = self.ctx.depth_texture(size)
-        depth_texture.compare_func = ""
-        depth_texture.filter = (moderngl.NEAREST, moderngl.NEAREST)
+        depth_texture.compare_func = "<="
+        depth_texture.filter = (moderngl.LINEAR, moderngl.LINEAR)
         depth_texture.repeat_x = False
         depth_texture.repeat_y = False
         framebuffer = self.ctx.framebuffer(depth_attachment=depth_texture)

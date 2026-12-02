@@ -51,3 +51,62 @@ float spot_shadow(sampler2DShadow shadow_map, mat4 light_vp, float texel_size,
                  + to_light * (SLOPE_BIAS_TEXELS * kernel_texels * texel_m * (1.0 - cos_theta));
     return spot_shadow_compare(shadow_map, light_vp, shifted, pcf_radius);
 }
+
+// --- Point light: 3x2 atlas holding distance / far ---------------------------
+
+// Which of the six cameras sees this direction: the axis with the largest
+// component. Same order as CUBE_FACES in lights.py: +X -X +Y -Y +Z -Z.
+int point_face(vec3 dir) {
+    vec3 a = abs(dir);
+    if (a.x >= a.y && a.x >= a.z) {
+        return dir.x >= 0.0 ? 0 : 1;
+    }
+    if (a.y >= a.z) {
+        return dir.y >= 0.0 ? 2 : 3;
+    }
+    return dir.z >= 0.0 ? 4 : 5;
+}
+
+float point_shadow_compare(sampler2DShadow atlas, mat4 face_vp[6], vec3 light_pos,
+                           float far_m, vec3 world_pos, int pcf_radius) {
+    vec3 from_light = world_pos - light_pos;
+    float distance_m = length(from_light);
+    if (distance_m >= far_m) {
+        return 1.0;  // beyond the light's range: nothing was recorded there
+    }
+
+    int face = point_face(from_light);
+    vec4 clip = face_vp[face] * vec4(world_pos, 1.0);
+    vec2 face_uv = clip.xy / clip.w * 0.5 + 0.5;                // inside the face
+    vec2 tile = vec2(float(face % 3), float(face / 3));
+    vec2 atlas_uv = (tile + face_uv) / vec2(3.0, 2.0);          // inside the atlas
+
+    int radius = clamp(pcf_radius, 0, MAX_PCF_RADIUS);
+    vec2 texel_uv = 1.0 / vec2(textureSize(atlas, 0));
+    float reference = distance_m / far_m;                       // same unit as stored
+    float lit = 0.0;
+    for (int y = -radius; y <= radius; ++y) {
+        for (int x = -radius; x <= radius; ++x) {
+            vec2 offset = vec2(float(x), float(y)) * texel_uv;
+            lit += texture(atlas, vec3(atlas_uv + offset, reference));
+        }
+    }
+    float side = float(2 * radius + 1);
+    return lit / (side * side);
+}
+
+float point_shadow(sampler2DShadow atlas, mat4 face_vp[6], vec3 light_pos,
+                   float far_m, float texel_size, vec3 world_pos, vec3 normal,
+                   int pcf_radius) {
+    vec3 to_light = light_pos - world_pos;
+    vec3 a = abs(to_light);
+    float axis_m = max(a.x, max(a.y, a.z));       // depth along the face's axis
+    float texel_m = texel_size * axis_m;
+    vec3 L = normalize(to_light);
+    float cos_theta = clamp(dot(normal, L), 0.0, 1.0);
+    float kernel_texels = 1.0 + float(clamp(pcf_radius, 0, MAX_PCF_RADIUS));
+    vec3 shifted = world_pos
+                 + normal * (NORMAL_OFFSET_TEXELS * texel_m)
+                 + L * (SLOPE_BIAS_TEXELS * kernel_texels * texel_m * (1.0 - cos_theta));
+    return point_shadow_compare(atlas, face_vp, light_pos, far_m, shifted, pcf_radius);
+}

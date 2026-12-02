@@ -15,8 +15,9 @@ from typing import Any, List, Protocol, Sequence
 
 import moderngl
 
+from . import shadows
 from .pipeline import RenderPass
-from .shadows import ShadowCaster, SpotLight, SpotShadowMap
+from .shadows import ShadowCaster
 from .shadows.shadow_map import DEFAULT_RESOLUTION
 
 
@@ -27,18 +28,19 @@ class ShadowFrame(Protocol):
     one-line change each, for the pipeline's owner):
 
     Attributes:
-        lights: The spot lights that cast shadows, in a fixed order (map i
-            belongs to light i).
+        lights: The lights that cast shadows (``SpotLight`` or
+            ``PointLight``), in a fixed order (map i belongs to light i).
         shadow_casters: Everything that blocks light, e.g.
             ``GpuScene.shadow_casters()``.
     """
 
-    lights: Sequence[SpotLight]
+    lights: Sequence[Any]
     shadow_casters: Sequence[ShadowCaster]
 
 
 class ShadowMapPass(RenderPass):
-    """Renders one :class:`SpotShadowMap` per light.
+    """Renders one shadow map per light: ``SpotShadowMap`` for a spot,
+    ``PointShadowMap`` (a 3x2 atlas) for a point light.
 
     Attributes:
         maps: ``maps[i]`` is the shadow map of ``frame.lights[i]`` after the
@@ -50,15 +52,21 @@ class ShadowMapPass(RenderPass):
     name = "Shadow maps"
     implemented = True
 
-    def __init__(self, ctx: moderngl.Context, resolution: int = DEFAULT_RESOLUTION) -> None:
+    def __init__(
+        self,
+        ctx: moderngl.Context,
+        resolution: int = DEFAULT_RESOLUTION,
+        point_face_size: int = DEFAULT_RESOLUTION // 2,
+    ) -> None:
         super().__init__()
         self.ctx = ctx
         self.resolution = resolution
-        self.maps: List[SpotShadowMap] = []
+        self.point_face_size = point_face_size
+        self.maps: List[Any] = []
 
     def run(self, frame: ShadowFrame, previous: Any) -> Any:
         lights = list(frame.lights)
-        self._match_light_count(len(lights))
+        self._match_lights(lights)
         casters = list(frame.shadow_casters)
         for shadow_map, light in zip(self.maps, lights):
             shadow_map.render(light, casters)
@@ -69,9 +77,20 @@ class ShadowMapPass(RenderPass):
             shadow_map.release()
         self.maps.clear()
 
-    def _match_light_count(self, count: int) -> None:
-        """One map per light: create the missing ones, free the extra ones."""
-        while len(self.maps) < count:
-            self.maps.append(SpotShadowMap(self.ctx, self.resolution))
-        while len(self.maps) > count:
+    def _match_lights(self, lights: Sequence[Any]) -> None:
+        """One map per light, of the right kind: create the missing ones,
+        replace those whose light changed type, free the extra ones."""
+        while len(self.maps) > len(lights):
             self.maps.pop().release()
+        for index, light in enumerate(lights):
+            # A spot light has a direction; a point light shines everywhere.
+            # (PointShadowMap is only looked up when a point light shows up.)
+            if hasattr(light, "direction"):
+                map_class, size = shadows.SpotShadowMap, self.resolution
+            else:
+                map_class, size = shadows.PointShadowMap, self.point_face_size
+            if index == len(self.maps):
+                self.maps.append(map_class(self.ctx, size))
+            elif not isinstance(self.maps[index], map_class):
+                self.maps[index].release()
+                self.maps[index] = map_class(self.ctx, size)

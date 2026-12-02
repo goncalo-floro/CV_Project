@@ -4,12 +4,13 @@ renders into it ("the depth photograph taken from the lamp").
 Guide for this file: docs/sombras/01_etapa1.md (passos 7 and 8).
 """
 
-from typing import Dict, Iterable, Tuple
+from typing import Iterable, Tuple
 
 import glm
 import moderngl
 
 from ._resources import load_shader
+from .caster_drawer import CasterDrawer
 from .casters import ShadowCaster
 from .lights import SpotLight, spot_texel_size, spot_view_projection
 
@@ -40,9 +41,7 @@ class SpotShadowMap:
         self.light_view_projection = glm.mat4(1.0)
         self.texel_size = 0.0
         self.cull_front_faces = True
-        # One VertexArray per (positions, indices) pair, created on first use
-        # (see _depth_vao).
-        self._vaos: Dict[tuple, moderngl.VertexArray] = {}
+        self.drawer = CasterDrawer(ctx, self.program)
 
     def _create_framebuffer(self) -> Tuple[moderngl.Texture, moderngl.Framebuffer]:
         """Create the square depth texture and a depth-only framebuffer.
@@ -64,53 +63,12 @@ class SpotShadowMap:
         self.texel_size = spot_texel_size(light, self.resolution)
         self.framebuffer.use()
         self.framebuffer.clear(depth=1.0)
-        self.ctx.enable(moderngl.DEPTH_TEST)
         self.program['u_light_vp'].write(self.light_view_projection)
-
-        for caster in casters:
-            self._set_culling(caster)
-            self.program['u_model'].write(caster.model)
-            self._depth_vao(caster).render(moderngl.TRIANGLES)
-        self.ctx.enable(moderngl.CULL_FACE)
-        self.ctx.cull_face = 'back'
-
-
-    def _set_culling(self, caster: ShadowCaster) -> None:
-        """Closed solids: draw only their back faces (no self-shadowing).
-        Open meshes (single panels) would lose faces that way: draw both sides."""
-        if self.cull_front_faces and getattr(caster, "cull_front_faces", True):
-            self.ctx.enable(moderngl.CULL_FACE)
-            self.ctx.cull_face = 'front'
-        else:
-            self.ctx.disable(moderngl.CULL_FACE)
-
-    def _depth_vao(self, caster: ShadowCaster) -> moderngl.VertexArray:
-        """Given: the VertexArray that feeds ``caster`` to the depth program.
-
-        A VertexArray ties buffers to a program's inputs, so it is created
-        once per pair of buffers and cached. The key is the buffers
-        themselves, not the caster: casters that share a mesh (5 copies of
-        the same chair) share one VAO, and a deleted piece of furniture
-        cannot hand its cache entry to a new one (Python reuses id() values,
-        so keying by id(caster) could return a stale VAO).
-        """
-        key = (caster.positions, caster.indices)
-        vao = self._vaos.get(key)
-        if vao is None:
-            vao = self.ctx.vertex_array(
-                self.program,
-                [(caster.positions, "3f", "in_position")],
-                index_buffer=caster.indices,
-                index_element_size=4,
-            )
-            self._vaos[key] = vao
-        return vao
+        self.drawer.draw(casters, self.cull_front_faces)
 
     def release(self) -> None:
         """Given: free the GPU objects (call when the light is removed)."""
-        for vao in self._vaos.values():
-            vao.release()
-        self._vaos.clear()
+        self.drawer.release()
         self.framebuffer.release()
         self.depth_texture.release()
         self.program.release()

@@ -17,7 +17,14 @@ from .lights import (
     spot_texel_size,
     spot_view_matrix,
     spot_view_projection,
+    PointLight,
+    atlas_viewport,
+    cube_face_view_projections,
+    point_face_fov,
+    point_texel_size,
 )
+from .point_shadow_map import PointShadowMap
+
 from .shadow_map import SpotShadowMap
 
 __all__ = [
@@ -30,4 +37,10 @@ __all__ = [
     "spot_texel_size",
     "spot_view_matrix",
     "spot_view_projection",
+    "PointLight",
+    "PointShadowMap",
+    "atlas_viewport",
+    "cube_face_view_projections",
+    "point_face_fov",
+    "point_texel_size",
 ]

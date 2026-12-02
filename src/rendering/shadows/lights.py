@@ -8,8 +8,11 @@ Guide for this file: docs/sombras/01_etapa1.md
 """
 
 from dataclasses import dataclass
+from math import atan
+from typing import List, Tuple
 
 import glm
+
 
 # Near plane of every shadow camera, in metres. As large as possible because
 # perspective depth precision is concentrated near it (00_teoria.md, section 6).
@@ -79,9 +82,83 @@ def spot_view_projection(
     return spot_projection_matrix(light, near) * spot_view_matrix(light)
 
 def spot_texel_size(light: SpotLight, resolution: int) -> float:
-    """The size of one texel in metres at the light's far plane.
+    """The size of one texel in metres, 1 m away from the light.
 
-    This is used to decide whether a shadow map is detailed enough for a
-    given light. The far plane is the worst case because it is the largest
-    area projected onto the same number of texels."""
+    The shaders multiply it by the point's distance, because a texel covers
+    more surface the further it is from the light."""
     return 2 * glm.tan(glm.radians(light.outer_angle_deg)) / resolution
+
+# --- Point light ------------------------------------------------------------
+
+# Extra texels around each 90-degree face, so the PCF kernel (up to 3 texels,
+# plus the hardware 2x2) never reads the neighbouring tile of the atlas.
+POINT_GUARD_TEXELS = 4
+
+# The six cameras of a point light: (forward, up). The order is part of the
+# contract with point_face() in shadow_sampling.glsl: +X -X +Y -Y +Z -Z.
+CUBE_FACES = (
+    ((1.0, 0.0, 0.0), (0.0, 0.0, 1.0)),
+    ((-1.0, 0.0, 0.0), (0.0, 0.0, 1.0)),
+    ((0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
+    ((0.0, -1.0, 0.0), (0.0, 0.0, 1.0)),
+    ((0.0, 0.0, 1.0), (0.0, 1.0, 0.0)),
+    ((0.0, 0.0, -1.0), (0.0, 1.0, 0.0)),
+)
+
+
+@dataclass(frozen=True)
+class PointLight:
+    """A light that shines in every direction (a bare bulb, a floor lamp).
+
+    Attributes:
+        position: Where the light is, in metres.
+        flux_lm: Luminous flux in lumens (used by shading / lux, not shadows).
+        kelvin: Colour temperature (used by shading, not shadows).
+        range_m: How far the shadow cameras see, in metres.
+    """
+
+    position: glm.vec3
+    flux_lm: float = 800.0
+    kelvin: float = 3000.0
+    range_m: float = 10.0
+
+    def __post_init__(self) -> None:
+        if self.range_m <= SHADOW_NEAR_M:
+            raise ValueError("Light range must be greater than shadow near plane.")
+
+
+def point_face_half_tan(face_size: int) -> float:
+    """tan(fov / 2) of a face camera: a bit more than tan(45) = 1, so that
+    the 90-degree region leaves POINT_GUARD_TEXELS free on each side."""
+    return face_size / (face_size - 2 * POINT_GUARD_TEXELS)
+
+
+def point_face_fov(face_size: int) -> float:
+    """Field of view of a face camera, in radians (slightly above 90 deg)."""
+    return 2.0 * atan(point_face_half_tan(face_size))
+
+
+def point_texel_size(face_size: int) -> float:
+    """The size of one texel in metres, 1 m away along the face's axis."""
+    return 2.0 * point_face_half_tan(face_size) / face_size
+
+
+def cube_face_view_projections(
+    position: glm.vec3, fov: float, near: float, far: float
+) -> List[glm.mat4]:
+    """World -> clip matrices of the six cameras placed at ``position``.
+
+    Nothing here is specific to shadows: the same six cameras can capture a
+    reflection probe later."""
+    eye = glm.vec3(position)
+    projection = glm.perspective(fov, 1.0, near, far)
+    return [
+        projection * glm.lookAt(eye, eye + glm.vec3(*forward), glm.vec3(*up))
+        for forward, up in CUBE_FACES
+    ]
+
+
+def atlas_viewport(face: int, face_size: int) -> Tuple[int, int, int, int]:
+    """The tile of ``face`` in the 3x2 atlas, as (x, y, width, height)."""
+    column, row = face % 3, face // 3
+    return (column * face_size, row * face_size, face_size, face_size)

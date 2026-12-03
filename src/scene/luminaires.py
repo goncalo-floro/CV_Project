@@ -11,6 +11,12 @@ It can be placed in three ways (its *mount*):
   lamp on a table. Its position is kept in the host's own frame, so it
   follows the piece when it is moved or rotated, and goes away with it.
 
+Placement rules (:func:`can_place_light`): every light must be inside the
+room and away from the walls; a floor light's foot also keeps clear of
+doors, furniture, the person and other feet; an attached light must stand
+over its host. :func:`drop_light` decides the mount from where the light
+is dropped (a non-ceiling light dropped on a piece is attached to it).
+
 The light is not part of the furniture model on purpose: any light can be
 put on any piece. Later, a lamp model from the catalogue will simply
 create a light attached to itself at its bulb (a "socket").
@@ -29,10 +35,20 @@ from math import cos, log, sin
 from pathlib import Path
 from typing import TYPE_CHECKING, List, Optional, Tuple
 
+import numpy as np
+
 from .catalog import MODELS_DIR, CatalogError
+from .furniture import (
+    PlacedFurniture,
+    _door_swing_areas,
+    _point_box_distance,
+    _point_polygon_distance,
+    _point_segment_distance,
+    point_in_polygon,
+)
 
 if TYPE_CHECKING:
-    from .furniture import PlacedFurniture
+    from .furniture import FurnitureLayout
 
 
 LUMINAIRES_PATH = MODELS_DIR / "luminaires.json"
@@ -195,6 +211,13 @@ class PlacedLight:
         base = self.host.model.size[2] if self.host is not None else 0.0
         return (x, y, base)
 
+    def foot(self) -> Optional[Tuple[float, float, float]]:
+        """The floor a floor light takes up, ``(x, y, radius)``; ``None``
+        for the other mounts (they take no floor)."""
+        if self.mount != FLOOR:
+            return None
+        return (self.x, self.y, FOOT_RADIUS)
+
     def box_corners(self) -> List[Tuple[float, float, float]]:
         """A small box around the light (bottom 4 corners, then top 4), the
         same shape ``PlacedFurniture.box_corners`` gives, so the editor
@@ -225,6 +248,105 @@ class PlacedLight:
         new = round(min(max(old + steps * step, low), high), 6)
         setattr(self, attribute, new)
         return new != old
+
+
+    def take_place(self, other: "PlacedLight") -> None:
+        """Move to where ``other`` is (mount, position, height, host),
+        keeping this light's flux and colour. Used to drop a moved light."""
+        self.mount, self.x, self.y = other.mount, other.x, other.y
+        self.height_m, self.host = other.height_m, other.host
+
+
+# --- Placement ---------------------------------------------------------------
+
+
+def host_at(layout: "FurnitureLayout", x: float, y: float) -> Optional[PlacedFurniture]:
+    """The piece of furniture whose footprint covers the floor point ``(x, y)``."""
+    point = np.array((x, y))
+    return next(
+        (item for item in reversed(layout.items) if point_in_polygon(point, item.footprint())),
+        None,
+    )
+
+
+def drop_light(
+    layout: "FurnitureLayout",
+    preset: LightPreset,
+    x: float,
+    y: float,
+    like: Optional[PlacedLight] = None,
+) -> PlacedLight:
+    """The light ``preset`` would become if dropped at ``(x, y)``.
+
+    Ceiling presets hang from the ceiling whatever is below. The others
+    are attached to the piece under the point, or stand on the floor.
+    ``like``: a light being moved; its flux and colour are kept, and its
+    height too when the mount does not change.
+    """
+    if preset.mount == CEILING:
+        light = PlacedLight.on_ceiling(preset, x, y, layout.room.wall_height)
+    else:
+        host = host_at(layout, x, y)
+        if host is not None:
+            light = PlacedLight.on_furniture(preset, host, x, y)
+        else:
+            light = PlacedLight.on_floor(preset, x, y)
+    if like is not None:
+        light.flux_lm, light.kelvin = like.flux_lm, like.kelvin
+        if like.mount == light.mount and like.mount != CEILING:
+            light.height_m = like.height_m
+    return light
+
+
+def can_place_light(
+    layout: "FurnitureLayout", light: PlacedLight, ignore: Optional[PlacedLight] = None
+) -> bool:
+    """Whether ``light`` may stay where it is.
+
+    ``ignore`` is the light being moved, left out of the tests (it must
+    not collide with its own old place).
+    """
+    x, y, z = light.position
+    point = np.array((x, y))
+    room = layout.room
+    others = [other for other in layout.lights if other is not ignore]
+
+    # Two markers must not overlap, whatever their mounts.
+    for other in others:
+        if np.linalg.norm(np.subtract(other.position, (x, y, z))) < 2 * MARKER_HALF:
+            return False
+
+    if light.mount == FURNITURE:
+        host = light.host
+        return host is not None and point_in_polygon(point, host.footprint())
+
+    clearance = FOOT_RADIUS if light.mount == FLOOR else MARKER_HALF
+    outline = np.asarray(room.vertices, dtype=np.float64)
+    if not point_in_polygon(point, outline):
+        return False
+    for a, b in zip(outline, np.roll(outline, -1, axis=0)):
+        if _point_segment_distance(point, a, b) < clearance:
+            return False
+    for wall in room.interior_walls:  # a partition reaches the ceiling
+        if _point_polygon_distance(point, wall.footprint()) < clearance:
+            return False
+    if light.mount == CEILING:
+        return True
+
+    # Floor light: its foot keeps clear of doors, furniture, the person and
+    # the other feet.
+    if any(_point_polygon_distance(point, area) < clearance for area in _door_swing_areas(room)):
+        return False
+    if any(_point_box_distance(point, item) < clearance for item in layout.items):
+        return False
+    player = layout.player
+    if np.hypot(player.x - x, player.y - y) < player.radius + clearance:
+        return False
+    for other in others:
+        foot = other.foot()
+        if foot is not None and np.hypot(foot[0] - x, foot[1] - y) < foot[2] + clearance:
+            return False
+    return True
 
 
 def _to_local(host: "PlacedFurniture", x: float, y: float) -> Tuple[float, float]:

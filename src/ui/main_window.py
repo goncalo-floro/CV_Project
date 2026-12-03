@@ -1,4 +1,9 @@
-"""Main Pygame window layout and rendering.
+"""Main window layout and its 2D interface.
+
+The window is an OpenGL window: the 3D view is drawn on the GPU by
+:class:`ui.gl_view.GLRenderer` (:meth:`MainWindow.draw_view`), and
+everything else (text, buttons, panels) is drawn with Pygame on a
+transparent surface (:meth:`MainWindow.draw`) that is laid over it.
 
 Layout of the window, from top to bottom:
 
@@ -22,7 +27,8 @@ from .camera import OrbitCamera
 from .first_person import FirstPersonCamera
 from .furniture_editor import FurnitureEditor
 from .pipeline_panel import PipelinePanel
-from .room_view import FurnitureView, draw_room, draw_room_first_person
+from .gl_view import GLRenderer
+from .room_view import FurnitureView
 from .sidebar import Sidebar
 
 
@@ -36,6 +42,7 @@ else:
 
 
 # Colours as (red, green, blue), 0-255.
+TRANSPARENT = (0, 0, 0, 0)  # where the interface lets the 3D view show
 BACKGROUND_COLOR = (24, 28, 36)
 PANEL_COLOR = (33, 38, 48)
 TEXT_COLOR = (232, 236, 242)
@@ -113,18 +120,20 @@ class MainWindow:
         first_person: Optional[FirstPersonCamera] = None,
         pipeline: Optional[RenderPipeline] = None,
     ) -> None:
-        """Draw one full frame of the window.
+        """Draw the 2D interface of one frame (everything but the 3D view,
+        whose rectangle is left transparent; see :meth:`draw_view`).
 
         Args:
-            screen: Surface of the window.
+            screen: Surface to draw on (with per-pixel alpha), the size of
+                the window.
             room: Room to show, or ``None`` if no room is loaded.
             current_path: File whose name is shown under the title.
             error_message: Last error, shown in a red box (``None``: no box).
-            camera: Camera used to draw the 3D view.
+            camera: Camera of the editor's 3D view.
             editor: Furniture of the room, selection and dragged piece.
             show_warnings: Whether to show the warnings box (if any).
-            first_person: In first-person mode, the walking camera (the
-                view is then drawn from it); ``None`` in the editor.
+            first_person: In first-person mode, the walking camera;
+                ``None`` in the editor.
             pipeline: The render pipeline, whose passes are listed in
                 first-person mode.
         """
@@ -158,30 +167,8 @@ class MainWindow:
 
         if room is not None:
             self._draw_room_summary(screen, panel, room)
-            # Clip to the view's box: when zoomed or panned, the room must
-            # not spill over the summary, the controls line or the sidebar.
-            previous_clip = screen.get_clip()
-            screen.set_clip(layout.room_area)
-            if first_person is not None:
-                pieces = editor.layout.items if editor.layout else []
-                draw_room_first_person(
-                    screen,
-                    room,
-                    layout.room_area,
-                    first_person,
-                    [FurnitureView(item) for item in pieces],
-                )
-            else:
-                draw_room(
-                    screen,
-                    room,
-                    layout.room_area,
-                    camera,
-                    editor.views(),
-                    self.cut_walls,
-                    editor.player_view(),
-                )
-            screen.set_clip(previous_clip)
+            # A hole in the interface: the 3D view drawn below shows here.
+            screen.fill(TRANSPARENT, layout.room_area)
         else:
             message = self.body_font.render(
                 "Abre um ficheiro DXF para visualizar a sala.", True, SUBTITLE_COLOR
@@ -211,6 +198,44 @@ class MainWindow:
         if room is not None and room.warnings and show_warnings:
             self.warning_rect = self._draw_box(
                 screen, _warning_lines(room.warnings), WARNING_COLOR, bottom
+            )
+
+    def draw_view(
+        self,
+        renderer: GLRenderer,
+        layout: WindowLayout,
+        room: Optional[RoomPlan],
+        camera: OrbitCamera,
+        editor: FurnitureEditor,
+        first_person: Optional[FirstPersonCamera] = None,
+        image=None,
+    ) -> None:
+        """Draw the 3D view in ``layout.room_area`` with ``renderer``.
+
+        In first person, ``image`` is the render pipeline's output (a
+        ``moderngl.Texture``); when there is one it is shown instead of
+        the preview. In the editor, the camera's fit is updated, so the
+        mouse picking matches what is on screen.
+        """
+        if room is None:
+            return
+        area = layout.room_area
+        if first_person is not None:
+            if image is not None:
+                renderer.draw_texture(image, area)
+                return
+            pieces = editor.layout.items if editor.layout else []
+            renderer.draw_first_person(
+                room, area, first_person, [FurnitureView(item) for item in pieces]
+            )
+        else:
+            renderer.draw_orbit(
+                room,
+                area,
+                camera,
+                editor.views(),
+                self.cut_walls,
+                editor.player_view(),
             )
 
     def _draw_button(

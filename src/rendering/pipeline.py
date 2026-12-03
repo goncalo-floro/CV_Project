@@ -19,8 +19,12 @@ compare the image with and without shadows: a disabled pass is skipped and
 the next one receives the previous output unchanged.
 
 The pipeline runs every frame in first-person mode, so the structure is in
-place; while it produces no image, the view falls back to the Pygame
-preview renderer (``ui.room_view``).
+place. The window is an OpenGL window and every pass gets its ModernGL
+context (``Frame.context``), so the passes draw on the GPU with the same
+context as the rest of the application. When the last pass returns a
+``moderngl.Texture``, it is shown in the view; while there is none (the
+passes are placeholders), the view shows the simple preview drawn by
+``ui.gl_view``.
 """
 
 from __future__ import annotations
@@ -30,6 +34,8 @@ from time import perf_counter
 from typing import TYPE_CHECKING, Any, List, Optional, Sequence, Tuple
 
 if TYPE_CHECKING:
+    import moderngl
+
     from src.room_input.models import RoomPlan
     from src.scene.furniture import PlacedFurniture
     from src.ui.first_person import FirstPersonCamera
@@ -43,13 +49,15 @@ class Frame:
     furniture: Sequence[PlacedFurniture]
     camera: FirstPersonCamera
     size: Tuple[int, int]  # output image size in pixels
+    # The window's ModernGL context (``None`` when running without a window).
+    context: Optional[moderngl.Context] = None
 
 
 class RenderPass:
     """One stage of the pipeline.
 
     ``run`` receives the frame and the output of the previous pass and
-    returns its own output (e.g. a texture or an image). Subclasses that
+    returns its own output (e.g. a ``moderngl.Texture``). Subclasses that
     are not implemented yet keep this default, which returns ``None``.
     """
 
@@ -112,8 +120,9 @@ class RenderPipeline:
     last_reports: List[PassReport] = field(default_factory=list)
 
     def run(self, frame: Frame) -> Optional[Any]:
-        """Run every pass; returns the final image, or ``None`` if there is
-        none yet (then the caller draws the preview instead)."""
+        """Run every pass; returns the final image (a ``moderngl.Texture``),
+        or ``None`` if there is none yet (then the caller draws the preview
+        instead)."""
         output = None
         self.last_reports = []
         for render_pass in self.passes:

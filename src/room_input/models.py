@@ -3,8 +3,9 @@
 Everything here is plain, immutable data (frozen dataclasses) expressed in
 metres. A :class:`RoomPlan` is the single object the rest of the program
 receives after a drawing is imported: it holds the walls (the floor
-outline), the doors and windows cut into them, and a few global values
-(wall height and thickness). The derived geometry (area, normals, the
+outline), the doors and windows cut into them, the interior walls that
+divide the floor into rooms, and a few global values (wall height and
+thickness). The derived geometry (area, normals, the
 exterior outline, ...) is computed on demand by its properties.
 
 Coordinate system: X/Y lie on the floor plane and Z points up. All the
@@ -31,6 +32,7 @@ WINDOW = "window"
 # Fallback dimensions (metres) used when the drawing does not provide them.
 DEFAULT_WALL_HEIGHT = 2.7  # floor-to-ceiling height
 DEFAULT_WALL_THICKNESS = 0.2  # how far the walls grow outwards from the outline
+DEFAULT_INTERIOR_WALL_THICKNESS = 0.1  # partitions between rooms
 DEFAULT_DOOR_HEIGHT = 2.1  # doors start at the floor and go up to 2.10 m
 DEFAULT_WINDOW_SILL = 0.9  # height of the bottom edge of a window
 DEFAULT_WINDOW_HEIGHT = 1.2  # window opening height (so the top is at 2.10 m)
@@ -102,6 +104,64 @@ class Opening:
 
 
 @dataclass(frozen=True)
+class InteriorWall:
+    """A straight partition standing inside the floor outline.
+
+    Unlike a :class:`Wall` (the interior face of the outer walls), it is
+    described by its *centre line*: the wall is ``thickness`` metres thick,
+    half on each side of the line from ``start`` to ``end``, and as tall as
+    the room. Its doors and windows go through it; their ``start`` / ``end``
+    are distances along the centre line and their ``wall_index`` is the
+    index of this wall in ``RoomPlan.interior_walls``.
+    """
+
+    start: Point
+    end: Point
+    thickness: float = DEFAULT_INTERIOR_WALL_THICKNESS
+    openings: Tuple["Opening", ...] = ()
+
+    @property
+    def length(self) -> float:
+        """Length of the centre line, in metres."""
+        return glm.distance(glm.dvec2(self.start), glm.dvec2(self.end))
+
+    @property
+    def direction(self) -> Point:
+        """Unit vector pointing from ``start`` to ``end``."""
+        return _point(glm.normalize(glm.dvec2(self.end) - glm.dvec2(self.start)))
+
+    @property
+    def normal(self) -> Point:
+        """Unit vector perpendicular to the wall (to the left of ``direction``)."""
+        dx, dy = self.direction
+        return -dy, dx
+
+    def point_at(self, distance: float) -> Point:
+        """Point of the centre line ``distance`` metres from ``start``."""
+        return _point(glm.dvec2(self.start) + glm.dvec2(self.direction) * distance)
+
+    def side(self, sign: float) -> Wall:
+        """One face of the wall as a :class:`Wall`: the left one (``sign`` =
+        1, along :attr:`normal`) or the right one (``sign`` = -1)."""
+        nx, ny = self.normal
+        offset = sign * self.thickness / 2
+        return Wall(
+            (self.start[0] + nx * offset, self.start[1] + ny * offset),
+            (self.end[0] + nx * offset, self.end[1] + ny * offset),
+        )
+
+    def footprint(self) -> np.ndarray:
+        """The wall seen from above: a (4, 2) rectangle, counter-clockwise."""
+        right, left = self.side(-1.0), self.side(1.0)
+        return np.array((right.start, right.end, left.end, left.start), dtype=np.float64)
+
+    @property
+    def doors(self) -> Tuple["Opening", ...]:
+        """Only the openings of this wall that are doors."""
+        return tuple(opening for opening in self.openings if opening.kind == DOOR)
+
+
+@dataclass(frozen=True)
 class RoomPlan:
     """A closed room perimeter expressed in metres, with its openings.
 
@@ -121,6 +181,8 @@ class RoomPlan:
     wall_thickness: float = DEFAULT_WALL_THICKNESS
     # Problems found while importing; the elements involved were skipped.
     warnings: Tuple[str, ...] = ()
+    # Partitions inside the outline (each with its own doors and windows).
+    interior_walls: Tuple[InteriorWall, ...] = ()
 
     @property
     def vertices(self) -> Tuple[Point, ...]:
@@ -164,12 +226,12 @@ class RoomPlan:
 
     @property
     def doors(self) -> Tuple[Opening, ...]:
-        """Only the openings that are doors."""
+        """Only the openings of the outer walls that are doors."""
         return tuple(opening for opening in self.openings if opening.kind == DOOR)
 
     @property
     def windows(self) -> Tuple[Opening, ...]:
-        """Only the openings that are windows."""
+        """Only the openings of the outer walls that are windows."""
         return tuple(
             opening for opening in self.openings if opening.kind == WINDOW
         )

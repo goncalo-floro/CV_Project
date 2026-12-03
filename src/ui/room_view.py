@@ -17,8 +17,11 @@ The room is drawn with Pygame's 2D primitives (polygons and lines), so the
    (:func:`_shade_face`).
 5. Furniture triangles (:class:`FurnitureView`) are projected with NumPy
    and merged into the same back-to-front order as the wall panels.
-   Optionally, the walls in front of the camera are cut low so the
-   furniture behind them stays visible.
+   Optionally, the walls in front of the camera (and all the interior
+   walls) are cut low so the furniture behind them stays visible.
+6. Interior walls (partitions between rooms) are blocks centred on their
+   line, built with the same code as the outer walls
+   (:func:`_add_interior_wall`).
 
 The same geometry and drawing code serve two cameras through a
 "projector": :func:`draw_room` (orbit camera, orthographic) and
@@ -29,7 +32,7 @@ the near plane when they pass behind the eye).
 from __future__ import annotations
 
 from dataclasses import replace
-from math import ceil, cos, floor, pi, sin, tan
+from math import ceil, cos, floor, pi, radians, sin, tan
 from typing import TYPE_CHECKING, Callable, List, Optional, Sequence, Tuple
 
 import glm
@@ -47,11 +50,11 @@ else:
     from room_input import DOOR
     from scene.furniture import PlacedFurniture, point_in_polygon
 
-from .first_person import NEAR_PLANE, FirstPersonCamera
+from .first_person import FIELD_OF_VIEW, NEAR_PLANE, FirstPersonCamera
 
 # Only needed for the type hints, so not imported at run time.
 if TYPE_CHECKING:
-    from src.room_input.models import Opening, Point, RoomPlan, Wall
+    from src.room_input.models import InteriorWall, Opening, Point, RoomPlan, Wall
 
 
 # Colours as (red, green, blue), 0-255, before shading.
@@ -137,6 +140,27 @@ class _Panel:
         self.alpha = alpha
         # Outward normal of one side of a solid; None means double-sided.
         self.normal = normal
+        # Shaded fill colour, computed on the first draw: the light is fixed
+        # and so are the panel's points, so it never changes.
+        self._shaded: Optional[_Color] = None
+        self._centre: Optional[Point3D] = None  # also fixed, computed when needed
+
+    def centre(self, world_points: List[Point3D]) -> Point3D:
+        """Average of the corners (cached)."""
+        if self._centre is None:
+            n = len(self.corners)
+            self._centre = tuple(
+                sum(world_points[index][axis] for index in self.corners) / n
+                for axis in range(3)
+            )
+        return self._centre
+
+    def _shade(self, world_points: List[Point3D]) -> _Color:
+        """Fill colour lit by its own orientation, or by ``lit_as``."""
+        if self.lit_as is not None:
+            brightness = 0.48 + 0.52 * abs(glm.dot(glm.dvec3(self.lit_as), _LIGHT_DIRECTION))
+            return tuple(round(channel * brightness) for channel in self.color)
+        return _shade_face(self.color, [world_points[index] for index in self.corners])
 
     def faces_camera(self, view_direction: Point3D) -> bool:
         """Back-face culling test.
@@ -167,15 +191,10 @@ class _Panel:
             vertices = _clip_polygon(vertices, clip)
         if len(vertices) < 3:
             pass  # clipped away entirely; edges are clipped below as well
-        elif self.alpha is None and self.lit_as is not None:
-            brightness = 0.48 + 0.52 * abs(glm.dot(glm.dvec3(self.lit_as), _LIGHT_DIRECTION))
-            color = tuple(round(channel * brightness) for channel in self.color)
-            pygame.draw.polygon(screen, color, vertices)
         elif self.alpha is None:
-            color = _shade_face(
-                self.color, [world_points[index] for index in self.corners]
-            )
-            pygame.draw.polygon(screen, color, vertices)
+            if self._shaded is None:
+                self._shaded = self._shade(world_points)
+            pygame.draw.polygon(screen, self._shaded, vertices)
         else:
             _draw_translucent(screen, self.color, self.alpha, vertices)
         for first, second in self.edges:
@@ -249,7 +268,7 @@ class _OpeningGroup:
                 return  # the hole is behind the camera: nothing to see in it
         parts = far + ([self.pane] if self.pane is not None else []) + near
         for panel in parts:
-            if panel.faces_camera(projector.view_vector(panel.corners, world_points)):
+            if panel.faces_camera(projector.view_from(panel.centre(world_points))):
                 panel.draw(screen, projector, world_points, clip)
 
 
@@ -339,7 +358,7 @@ def draw_room(
     # Cutaway: walls that would hide part of the room are cut low (see
     # _cut_walls), so they do not cover the floor and the furniture.
     cut = _cut_walls(room, camera) if cut_walls else [False] * len(room.walls)
-    geometry = _build_room(room, cut)
+    geometry = _cached_room(room, tuple(cut), cut_interior=cut_walls)
 
     # The camera orbits around the centre of the room's bounding box, at
     # half the wall height, and fits the outside corners of the walls.
@@ -386,10 +405,132 @@ def draw_room_first_person(
     """
     if room.wall_height <= 0 or area.width <= 0 or area.height <= 0:
         return
-    geometry = _build_room(room, [False] * len(room.walls), ceiling=True)
+    geometry = _cached_room(room, (False,) * len(room.walls), ceiling=True)
     projector = _PerspectiveProjector(camera, geometry.scene.points, area)
     if projector.ok:
-        _draw_scene(screen, geometry, projector, furniture)
+        visibility = _Visibility(room, camera.eye)
+        _draw_scene(screen, geometry, projector, furniture, visibility=visibility)
+
+
+class _Visibility:
+    """What the eye can see on the floor plan (occlusion culling).
+
+    Every wall goes from the floor to the ceiling, so whether something is
+    hidden behind a wall can be decided in 2D, on the floor plan: rays are
+    cast from the eye in every direction and each one stops at the first
+    solid piece of wall it meets (doors and windows let it through). A face
+    is hidden when, along every ray towards it, a wall comes first. Faces
+    hidden this way are not drawn at all; with many rooms that is most of
+    them, which keeps the first-person view fast.
+    """
+
+    _RAYS = 1440  # one every 0.25 degrees
+    _MARGIN = 0.6  # metres: faces this close behind a wall are still drawn
+
+    def __init__(self, room: RoomPlan, eye: Point3D) -> None:
+        self.eye = np.array(eye[:2], dtype=np.float64)
+        starts, ends = _occluders(room)
+        angles = np.linspace(-pi, pi, self._RAYS, endpoint=False)
+        directions = np.column_stack((np.cos(angles), np.sin(angles)))
+        self.distances = _ray_distances(self.eye, directions, starts, ends)
+
+    def hidden(self, ground: np.ndarray) -> np.ndarray:
+        """Which faces are hidden; ``ground`` is (N, K, 2): the floor plan
+        position of the K corners of each of the N faces."""
+        if len(ground) == 0:
+            return np.zeros(0, dtype=bool)
+        offsets = ground - self.eye
+        # Nearest distance, approximated by the corners and edge midpoints.
+        midpoints = (offsets + np.roll(offsets, -1, axis=1)) / 2
+        near = np.minimum(
+            np.linalg.norm(offsets, axis=2).min(axis=1),
+            np.linalg.norm(midpoints, axis=2).min(axis=1),
+        )
+        # Angular span of each face around the eye, measured from the
+        # direction of its first corner so it does not wrap around +-pi.
+        angles = np.arctan2(offsets[..., 1], offsets[..., 0])
+        relative = (angles - angles[:, :1] + pi) % (2 * pi) - pi
+        low = angles[:, 0] + relative.min(axis=1)
+        high = angles[:, 0] + relative.max(axis=1)
+        step = 2 * pi / self._RAYS
+        first = np.floor((low + pi) / step).astype(np.int64) - 1
+        last = np.ceil((high + pi) / step).astype(np.int64) + 1
+        # Farthest a ray in that span gets (indices wrap around the circle).
+        count = self._RAYS
+        reach = np.empty(len(ground))
+        distances = self.distances
+        for index, (a, b) in enumerate(zip(first.tolist(), last.tolist())):
+            if b - a >= count:
+                reach[index] = np.inf
+            elif a >= 0 and b < count:
+                reach[index] = distances[a : b + 1].max()
+            else:
+                reach[index] = distances[np.arange(a, b + 1) % count].max()
+        wide = (high - low) > pi * 0.9  # around the eye: keep
+        return (reach < near - self._MARGIN) & ~wide & (near > self._MARGIN)
+
+
+# id(room) -> (room, (starts, ends)) of the solid wall segments.
+_OCCLUDER_CACHE: dict = {}
+
+
+def _occluders(room: RoomPlan) -> Tuple[np.ndarray, np.ndarray]:
+    """Floor plan segments of the walls that block the view.
+
+    The outer walls are their interior face; interior walls their centre
+    line. Door and window holes are left out (one can see through them).
+    """
+    cached = _OCCLUDER_CACHE.get(id(room))
+    if cached is not None and cached[0] is room:
+        return cached[1]
+    starts, ends = [], []
+
+    def solid(wall, openings, length) -> None:
+        position = 0.0
+        for opening in sorted(openings, key=lambda o: o.start):
+            if opening.start > position:
+                starts.append(wall.point_at(position))
+                ends.append(wall.point_at(opening.start))
+            position = max(position, opening.end)
+        if length > position:
+            starts.append(wall.point_at(position))
+            ends.append(wall.point_at(length))
+
+    for index, wall in enumerate(room.walls):
+        solid(wall, room.openings_on(index), wall.length)
+    for partition in room.interior_walls:
+        solid(partition, partition.openings, partition.length)
+    result = (
+        np.array(starts, dtype=np.float64).reshape(-1, 2),
+        np.array(ends, dtype=np.float64).reshape(-1, 2),
+    )
+    _OCCLUDER_CACHE.clear()
+    _OCCLUDER_CACHE[id(room)] = (room, result)
+    return result
+
+
+def _ray_distances(
+    eye: np.ndarray, directions: np.ndarray, starts: np.ndarray, ends: np.ndarray
+) -> np.ndarray:
+    """Distance from ``eye`` along each direction to the first segment hit
+    (infinite if none), for all rays and segments at once.
+
+    A point on ray r is ``eye + t * d``; on segment s it is ``a + u * (b - a)``.
+    They meet where both are equal; solving with cross products gives
+    ``t = cross(a - eye, b - a) / cross(d, b - a)`` and
+    ``u = cross(a - eye, d) / cross(d, b - a)``. Hits need t > 0 and 0 <= u <= 1.
+    """
+    if len(starts) == 0:
+        return np.full(len(directions), np.inf)
+    edge = ends - starts  # (S, 2)
+    to_start = starts - eye  # (S, 2)
+    dx, dy = directions[:, 0:1], directions[:, 1:2]  # (R, 1)
+    denominator = dx * edge[:, 1] - dy * edge[:, 0]  # (R, S)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t = (to_start[:, 0] * edge[:, 1] - to_start[:, 1] * edge[:, 0]) / denominator
+        u = (to_start[:, 0] * dy - to_start[:, 1] * dx) / denominator
+    hit = (np.abs(denominator) > 1e-12) & (t > 0) & (u >= 0) & (u <= 1)
+    return np.where(hit, t, np.inf).min(axis=1)
 
 
 class _RoomGeometry:
@@ -415,10 +556,64 @@ class _RoomGeometry:
         self.floor_lines: List[Tuple[List[int], _Color, int]] = []
         self.panels: List[_Panel] = []
         self.opening_groups: List[_OpeningGroup] = []
+        self._panel_ground: Optional[np.ndarray] = None
+        self._group_ground: Optional[np.ndarray] = None
+
+    def panel_ground(self) -> np.ndarray:
+        """(N, 4, 2) floor plan position of the corners of every panel."""
+        if self._panel_ground is None:
+            self._panel_ground = self._ground([p.corners for p in self.panels])
+        return self._panel_ground
+
+    def group_ground(self) -> np.ndarray:
+        """(N, 8, 2) floor plan position of the hole corners of every opening."""
+        if self._group_ground is None:
+            self._group_ground = self._ground(
+                [g.ground_points() for g in self.opening_groups]
+            )
+        return self._group_ground
+
+    def _ground(self, corner_lists: List[List[int]]) -> np.ndarray:
+        if not corner_lists:
+            return np.zeros((0, 4, 2))
+        points = np.asarray(self.scene.points, dtype=np.float64)[:, :2]
+        return points[np.array(corner_lists)]
 
 
-def _build_room(room: RoomPlan, cut: Sequence[bool], ceiling: bool = False) -> _RoomGeometry:
-    """Build every face of the room; walls with ``cut[i]`` are cut low."""
+# Built geometries: (room, cut, ceiling, cut_interior) -> _RoomGeometry.
+# The geometry only depends on these, so it is built once and reused every
+# frame (with many walls, building it took as long as drawing it). A few
+# entries cover both views and the cut patterns met while orbiting.
+_GEOMETRY_CACHE: "dict" = {}
+_GEOMETRY_CACHE_SIZE = 8
+
+
+def _cached_room(
+    room: RoomPlan,
+    cut: Tuple[bool, ...],
+    ceiling: bool = False,
+    cut_interior: bool = False,
+) -> _RoomGeometry:
+    """:func:`_build_room`, reusing the result for the same arguments."""
+    key = (id(room), cut, ceiling, cut_interior)
+    cached = _GEOMETRY_CACHE.get(key)
+    if cached is not None and cached[0] is room:
+        return cached[1]
+    geometry = _build_room(room, cut, ceiling, cut_interior)
+    if len(_GEOMETRY_CACHE) >= _GEOMETRY_CACHE_SIZE:
+        _GEOMETRY_CACHE.pop(next(iter(_GEOMETRY_CACHE)))  # oldest entry
+    _GEOMETRY_CACHE[key] = (room, geometry)
+    return geometry
+
+
+def _build_room(
+    room: RoomPlan,
+    cut: Sequence[bool],
+    ceiling: bool = False,
+    cut_interior: bool = False,
+) -> _RoomGeometry:
+    """Build every face of the room; walls with ``cut[i]`` are cut low,
+    and all the interior walls too with ``cut_interior``."""
     geometry = _RoomGeometry()
     scene = geometry.scene
     wall_height = room.wall_height
@@ -476,7 +671,173 @@ def _build_room(room: RoomPlan, cut: Sequence[bool], ceiling: bool = False) -> _
                 groups[position].pane = pane  # drawn inside its hole
             else:
                 geometry.panels.append(pane)  # paper-thin wall: no hole to draw in
+
+    # Interior walls: in the cutaway they are all cut low (they would hide
+    # the rooms behind them), else full height.
+    interior_height = min(wall_height, CUT_WALL_HEIGHT) if cut_interior else wall_height
+    joins = _interior_joins(room)
+    for index, partition in enumerate(room.interior_walls):
+        (start_joined, start_extra), (end_joined, end_extra) = joins[index]
+        _add_interior_wall(
+            geometry,
+            _lengthened(partition, start_extra, end_extra),
+            interior_height,
+            (start_joined, end_joined),
+            not cut_interior,
+        )
     return geometry
+
+
+def _add_interior_wall(
+    geometry: _RoomGeometry,
+    partition: InteriorWall,
+    height: float,
+    joined: Tuple[bool, bool],
+    full: bool,
+) -> None:
+    """Add one interior wall (a block centred on its line) to ``geometry``.
+
+    ``joined`` tells, for its start and end, whether it runs into another
+    wall there; free ends get an end face. ``full`` adds the door leaves
+    and the window glass (not drawn when the walls are cut low).
+    """
+    scene = geometry.scene
+    face = partition.side(1.0)  # the side along the wall's normal
+    normal = partition.normal
+    openings = _clip_openings(partition.openings, height)
+    panels, groups = _block_solid(
+        scene,
+        face,
+        normal,
+        partition.thickness,
+        openings,
+        height,
+        0.0,
+        partition.length,
+    )
+    geometry.panels.extend(panels)
+    geometry.opening_groups.extend(groups)
+
+    # End faces, between the two sides (only where nothing covers them).
+    nx, ny = normal
+    dx, dy = partition.direction
+    for distance, sign, is_joined in (
+        (0.0, -1.0, joined[0]),
+        (partition.length, 1.0, joined[1]),
+    ):
+        if is_joined:
+            continue
+        x, y = face.point_at(distance)
+        bx, by = x - nx * partition.thickness, y - ny * partition.thickness
+        corners = [
+            scene.add((x, y, 0.0)),
+            scene.add((bx, by, 0.0)),
+            scene.add((bx, by, height)),
+            scene.add((x, y, height)),
+        ]
+        geometry.panels.append(
+            _Panel(
+                corners,
+                WALL_COLOR,
+                list(zip(corners, corners[1:] + corners[:1])),
+                normal=(dx * sign, dy * sign, 0.0),
+            )
+        )
+
+    for opening in partition.doors:
+        geometry.floor_lines.append(
+            (_door_swing(scene, face, opening, normal), DOOR_SWING_COLOR, 1)
+        )
+    if not full:
+        return
+    for position, opening in enumerate(openings):
+        if opening.kind == DOOR:
+            geometry.panels.append(_door_leaf(scene, face, opening, normal))
+        else:
+            groups[position].pane = _window_pane(
+                scene, face, opening, normal, partition.thickness
+            )
+
+
+def _lengthened(partition: InteriorWall, before: float, after: float) -> InteriorWall:
+    """The wall made ``before`` metres longer at its start and ``after`` at
+    its end (its openings keep their place)."""
+    if before <= 0 and after <= 0:
+        return partition
+    dx, dy = partition.direction
+    return replace(
+        partition,
+        start=(partition.start[0] - dx * before, partition.start[1] - dy * before),
+        end=(partition.end[0] + dx * after, partition.end[1] + dy * after),
+        openings=tuple(
+            replace(o, start=o.start + before, end=o.end + before)
+            for o in partition.openings
+        ),
+    )
+
+
+# id(room) -> (room, joins); the joins only depend on the room, which does
+# not change between frames, so they are computed once per room.
+_JOINS_CACHE: dict = {}
+_JOIN_TOLERANCE = 0.02  # metres
+
+
+def _interior_joins(room: RoomPlan) -> List[Tuple[Tuple[bool, float], Tuple[bool, float]]]:
+    """For every interior wall, how its start and its end meet other walls.
+
+    Each end gives ``(joined, extra)``. An end is joined when it touches
+    the floor outline (or lies outside it, inside an outer wall) or lies
+    within another interior wall; joined ends get no end face (it would be
+    hidden inside the other wall and could show through it with the
+    painter's algorithm). ``extra`` is how much to lengthen the wall
+    there: at an L-shaped corner both centre lines end at the same point,
+    which would leave a small square notch on the outside of the corner,
+    so the wall is extended by half the other wall's thickness.
+    """
+    cached = _JOINS_CACHE.get(id(room))
+    if cached is not None and cached[0] is room:
+        return cached[1]
+    outline = np.asarray(room.vertices, dtype=np.float64)
+    edges = list(zip(outline, np.roll(outline, -1, axis=0)))
+    partitions = room.interior_walls
+    lines = [
+        (np.array(p.start), np.array(p.end), p.thickness / 2) for p in partitions
+    ]
+
+    def join(point: np.ndarray, own: int) -> Tuple[bool, float]:
+        if not point_in_polygon(point, outline):
+            return True, 0.0
+        if any(_point_segment_distance(point, a, b) < _JOIN_TOLERANCE for a, b in edges):
+            return True, 0.0
+        joined, extra = False, 0.0
+        direction = np.array(partitions[own].direction)
+        for other, (a, b, half) in enumerate(lines):
+            if other == own:
+                continue
+            if _point_segment_distance(point, a, b) > half + _JOIN_TOLERANCE:
+                continue
+            joined = True
+            # An L corner: near an end of a wall that is not parallel.
+            across = abs(float(np.cross(direction, (b - a) / max(np.linalg.norm(b - a), 1e-12))))
+            at_end = min(np.linalg.norm(point - a), np.linalg.norm(point - b)) <= half + _JOIN_TOLERANCE
+            if at_end and across > 0.5:
+                extra = max(extra, half)
+        return joined, extra
+
+    joins = [
+        (join(lines[i][0], i), join(lines[i][1], i))
+        for i in range(len(partitions))
+    ]
+    _JOINS_CACHE.clear()  # only the current room is worth keeping
+    _JOINS_CACHE[id(room)] = (room, joins)
+    return joins
+
+
+def _point_segment_distance(point: np.ndarray, a: np.ndarray, b: np.ndarray) -> float:
+    """Distance from ``point`` to the segment ``ab``."""
+    ab = b - a
+    t = float(np.clip((point - a) @ ab / max(ab @ ab, 1e-12), 0.0, 1.0))
+    return float(np.linalg.norm(point - (a + t * ab)))
 
 
 def _draw_scene(
@@ -485,8 +846,11 @@ def _draw_scene(
     projector: _Projector,
     furniture: Sequence[FurnitureView],
     after_floor: Optional[Callable[[], None]] = None,
+    visibility: Optional[_Visibility] = None,
 ) -> None:
     """Draw the room with the painter's algorithm, through ``projector``.
+
+    With ``visibility``, faces hidden behind walls are skipped.
 
     Floor and ceiling first: everything else stands on the floor and below
     the ceiling, so they are always behind it. Then the faces that look at
@@ -521,10 +885,25 @@ def _draw_scene(
     if after_floor is not None:
         after_floor()
 
+    # Faces entirely out of view are dropped first (cheap), then the ones
+    # that look away from the camera.
+    if visibility is not None:
+        panel_hidden = visibility.hidden(geometry.panel_ground()).tolist()
+        group_hidden = visibility.hidden(geometry.group_ground()).tolist()
+    else:
+        panel_hidden = [False] * len(geometry.panels)
+        group_hidden = [False] * len(geometry.opening_groups)
     visible = [
         panel
-        for panel in geometry.panels
-        if panel.faces_camera(projector.view_vector(panel.corners, points))
+        for panel, hidden in zip(geometry.panels, panel_hidden)
+        if not hidden
+        and not projector.culled(panel.corners)
+        and panel.faces_camera(projector.view_from(panel.centre(points)))
+    ]
+    groups = [
+        group
+        for group, hidden in zip(geometry.opening_groups, group_hidden)
+        if not hidden and not projector.culled(group.ground_points())
     ]
 
     def centre_key(indices: Sequence[int]) -> float:
@@ -532,24 +911,24 @@ def _draw_scene(
         y = sum(points[index][1] for index in indices) / len(indices)
         return projector.key(x, y)
 
-    drawables = [
-        (centre_key(panel.corners) - panel.depth_bias, 0, index)
-        for index, panel in enumerate(visible)
-    ]
+    drawables = []
+    for index, panel in enumerate(visible):
+        x, y, _ = panel.centre(points)
+        drawables.append((projector.key(x, y) - panel.depth_bias, 0, index))
     drawables += [
         (projector.key(view.item.x, view.item.y), 1, index)
         for index, view in enumerate(furniture)
     ]
     drawables += [
         (centre_key(group.ground_points()), 2, index)
-        for index, group in enumerate(geometry.opening_groups)
+        for index, group in enumerate(groups)
     ]
     drawables.sort(key=lambda entry: entry[0], reverse=True)
     for _, kind, index in drawables:
         if kind == 0:
             visible[index].draw(screen, projector, points)
         elif kind == 2:
-            geometry.opening_groups[index].draw(screen, projector, points)
+            groups[index].draw(screen, projector, points)
         else:
             # Opaque triangles in depth order; the glass ones of the piece
             # together on one translucent layer afterwards (one temporary
@@ -571,13 +950,19 @@ class _Projector:
       cut, or empty if nothing of it is in front of the camera);
     * ``segment(a, b)``: screen segment between two points, or ``None``;
     * ``view_vector(indices, points)``: direction from the camera to those
-      points (for back-face culling);
+      points (for back-face culling); ``view_from(centre)`` is the same for
+      an already known centre point;
     * ``key(x, y)``: painter's sort key of a floor position (larger =
       farther, drawn first);
+    * ``culled(indices)``: whether a convex face with those corners is
+      certainly out of view (so it can be skipped);
     * ``furniture(view)``: the projected, shaded triangles of a piece.
     """
 
     ok = False
+
+    def culled(self, indices) -> bool:
+        return False  # the orbit view always fits the whole room
 
 
 class _OrthoProjector(_Projector):
@@ -607,6 +992,9 @@ class _OrthoProjector(_Projector):
 
     def view_vector(self, indices, points):
         return self.view_direction  # parallel projection: the same everywhere
+
+    def view_from(self, centre):
+        return self.view_direction
 
     def key(self, x, y):
         # Distance along the horizontal viewing direction ("ground depth").
@@ -639,6 +1027,35 @@ class _PerspectiveProjector(_Projector):
         self.near = NEAR_PLANE
         self.camera_points = self.to_camera(np.asarray(points, dtype=np.float64))
         self.screen_points = self.to_screen(self.camera_points)
+        self.outcodes = self._outcodes(self.camera_points, area)
+
+    def _outcodes(self, camera_points: np.ndarray, area: pygame.Rect) -> List[int]:
+        """One bit per view-frustum plane a point is outside of.
+
+        The planes are: behind the near plane, and left / right / below /
+        above the field of view. They are planes, so a convex face whose
+        corners are all outside the same one is entirely out of view.
+        """
+        x, y, z = camera_points.T
+        depth = -z  # distance in front of the eye
+        tan_v = tan(radians(FIELD_OF_VIEW) / 2)
+        tan_h = tan_v * area.width / area.height
+        codes = (
+            (depth < self.near).astype(np.int64)
+            | (x < -depth * tan_h) << 1
+            | (x > depth * tan_h) << 2
+            | (y < -depth * tan_v) << 3
+            | (y > depth * tan_v) << 4
+        )
+        return codes.tolist()
+
+    def culled(self, indices) -> bool:
+        common = 31
+        for index in indices:
+            common &= self.outcodes[index]
+            if not common:
+                return False
+        return True
 
     def to_camera(self, world: np.ndarray) -> np.ndarray:
         homogeneous = np.hstack((world, np.ones((len(world), 1))))
@@ -685,6 +1102,9 @@ class _PerspectiveProjector(_Projector):
     def view_vector(self, indices, points):
         n = len(indices)
         centre = [sum(points[index][axis] for index in indices) / n for axis in range(3)]
+        return self.view_from(centre)
+
+    def view_from(self, centre):
         return glm.dvec3(
             centre[0] - self.eye[0], centre[1] - self.eye[1], centre[2] - self.eye[2]
         )
@@ -1089,9 +1509,38 @@ def _wall_solid(
     face (on the floor outline) and its exterior face (``thickness``
     metres outwards), with a rectangular hole for every door / window.
     """
-    wall = room.walls[index]
-    thickness = room.wall_thickness
-    nx, ny = room.interior_normal(index)
+    outer_first, outer_last = room.outer_range(index)
+    return _block_solid(
+        scene,
+        room.walls[index],
+        room.interior_normal(index),
+        room.wall_thickness,
+        openings,
+        height,
+        outer_first,
+        outer_last,
+    )
+
+
+def _block_solid(
+    scene: _Scene,
+    wall: Wall,
+    normal: Point,
+    thickness: float,
+    openings: Sequence[Opening],
+    height: float,
+    outer_first: float,
+    outer_last: float,
+) -> Tuple[List[_Panel], List[_OpeningGroup]]:
+    """Faces of a straight block of wall with door / window holes.
+
+    ``wall`` is one face of the block (the "inner" one) and ``normal`` the
+    direction it faces; the other face is ``thickness`` metres behind it
+    and runs from ``outer_first`` to ``outer_last`` (distances along
+    ``wall``). Used for the outer walls (inner face = the floor outline)
+    and for the interior walls (inner face = one of their two sides).
+    """
+    nx, ny = normal
     dx, dy = wall.direction
 
     # Helpers that create a scene point from (distance along the wall,
@@ -1114,7 +1563,6 @@ def _wall_solid(
 
     # Exterior face: may be longer or shorter than the interior one,
     # depending on the corners (see RoomPlan.outer_range).
-    outer_first, outer_last = room.outer_range(index)
     panels += _face_panels(
         outer, outer_first, outer_last, openings, height, (-nx, -ny, 0.0)
     )

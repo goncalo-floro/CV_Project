@@ -39,7 +39,7 @@ CV_Project/
 │   ├── room_input/
 │   │   ├── dxf.py        # Leitura DXF (ezdxf) e conversão para metros
 │   │   ├── geometry.py   # Ordenação e validação das paredes e aberturas
-│   │   ├── models.py     # Wall, Opening e RoomPlan
+│   │   ├── models.py     # Wall, InteriorWall, Opening e RoomPlan
 │   │   └── errors.py     # Erros de importação
 │   ├── scene/
 │   │   ├── catalog.py    # Leitura do catálogo e dos modelos glTF (Trimesh)
@@ -87,6 +87,7 @@ rotação de +90° em torno de X.
 | Layer     | Conteúdo | Elevação (código 30) | Espessura (código 39) |
 |-----------|----------|----------------------|-----------------------|
 | `WALLS`   | Contorno fechado do chão (uma polilinha fechada ou linhas soltas; qualquer polígono simples) | cota do chão | pé-direito (omissão: 2.70 m) |
+| `INTERIOR_WALLS` | Opcional: paredes interiores (divisórias), um troço por parede reta, desenhado pelo **eixo** da parede | — | — |
 | `WINDOWS` | Um troço por janela, desenhado sobre a parede | altura do peitoril | altura da janela |
 | `DOORS`   | Um troço por porta, desenhado sobre a parede | altura da soleira | altura da porta |
 
@@ -95,6 +96,17 @@ dimensões são as do espaço útil); a espessura cresce para fora, com cantos e
 esquadria. A espessura lê-se da variável de cabeçalho `$USERR1` (comando
 `USERR1` do AutoCAD, nas unidades do desenho); se não existir ou for 0, usa-se
 0.20 m. Também pode ser forçada com `load_dxf(..., wall_thickness=0.15)`.
+
+As paredes de `INTERIOR_WALLS` dividem o piso em divisões: têm a altura das
+paredes exteriores e metade da espessura para cada lado do eixo. A espessura
+é a largura constante da polilinha (código 43, ou seja, a polilinha desenhada
+tão larga como a parede); em `LINE` e polilinhas sem largura vem de `$USERR2`
+(nas unidades do desenho) ou, se não existir, 0.10 m. Uma parede interior pode
+acabar dentro de uma parede exterior (é cortada pela face interior), mas não
+pode atravessá-la. As portas e janelas desenhadas sobre o eixo de uma parede
+interior (dentro da sua espessura) ficam nessa parede. Na vista de cima, as
+paredes interiores são cortadas a 0.30 m junto com as exteriores (`C`); a
+pessoa só as atravessa pelas portas e os móveis não podem ficar em cima delas.
 
 Linhas de portas/janelas desenhadas no chão sem espessura usam os valores
 por omissão: portas 0.00–2.10 m, janelas 0.90–2.10 m. Cada abertura tem de

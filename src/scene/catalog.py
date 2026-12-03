@@ -12,11 +12,11 @@ it, for packs that hold several objects in one scene). Loading an entry:
    in the room a matter of one translation and one rotation around Z;
 4. gives each triangle one flat colour, sampled from the base-colour
    texture, because the current renderer fills flat polygons;
-5. simplifies the mesh (vertex clustering), so that drawing it triangle
-   by triangle with Pygame stays fast enough.
+5. simplifies the mesh (vertex clustering), which keeps the preview
+   light (it was needed when the preview was drawn on the CPU).
 
 The full-detail meshes and PBR textures are still in the glTF files for
-the future OpenGL renderer; only this preview mesh is simplified.
+the render pipeline; only this preview mesh is simplified.
 """
 
 import json

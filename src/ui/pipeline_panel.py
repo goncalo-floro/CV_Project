@@ -4,7 +4,7 @@ Each pass of ``rendering.pipeline.RenderPipeline`` is listed in order with
 an on / off switch (click the row to toggle it), its state ("por
 implementar" for the placeholders, "desligada" when switched off) and,
 once implemented, the time it took in the last frame. While no pass
-produces an image, a note says the view is the Pygame preview.
+produces an image, a note says the view is the simple ModernGL preview.
 """
 
 from __future__ import annotations
@@ -58,7 +58,8 @@ class PipelinePanel:
         )
 
         reports = {report.name: report for report in pipeline.last_reports}
-        mouse = pygame.mouse.get_pos()
+        # No hover while the mouse is captured by the first-person view.
+        mouse = pygame.mouse.get_pos() if pygame.mouse.get_visible() else (-1, -1)
         top = rect.top + 42
         self._rows = []
         for index, render_pass in enumerate(pipeline.passes):
@@ -92,7 +93,7 @@ class PipelinePanel:
             top += _ROW_HEIGHT
 
         if not any(p.enabled and p.implemented for p in pipeline.passes):
-            for line in ("Imagem atual: pré-visualização", "(Pygame), sem a pipeline."):
+            for line in ("Imagem atual: pré-visualização", "(ModernGL), sem a pipeline."):
                 screen.blit(
                     self.small_font.render(line, True, SUBTITLE_COLOR), (left, top + 4)
                 )

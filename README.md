@@ -158,7 +158,9 @@ O botão **Primeira pessoa** põe-nos nessa posição, à altura dos olhos
 | Ação | Como |
 |------|------|
 | Andar | `W` `A` `S` `D` ou setas (`Shift` para correr) |
-| Olhar à volta | Arrastar o rato na vista |
+| Olhar à volta | Mexer o rato (fica preso à janela) |
+| Soltar o rato | `Esc` (para usar os botões e o painel da pipeline) |
+| Prender o rato outra vez | Clicar na vista |
 
 O corpo é um círculo de 25 cm de raio: não atravessa paredes nem móveis e
 desliza ao longo deles.

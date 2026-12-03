@@ -1,0 +1,444 @@
+"""The scene on the GPU: room and furniture as buffers + model matrices.
+
+This is the bridge between the CPU-side scene (``room_input.RoomPlan`` and
+``scene.furniture.FurnitureLayout``) and anything that draws with OpenGL:
+the shadow maps today, the G-buffer later. It does not draw anything.
+
+Design (see docs/sombras/integracao.md):
+  - one :class:`GpuMesh` per *catalogue model*, shared by every placed copy
+    (5 chairs = 1 set of buffers + 5 model matrices);
+  - one :class:`SceneObject` per thing in the room. It has ``positions``,
+    ``indices`` and ``model``, so it satisfies the shadow module's
+    ``ShadowCaster`` contract without importing it (structural typing);
+  - transparent faces (glass, glTF alphaMode BLEND) are left out of the
+    shadow index buffer: glass lets light through;
+  - meshes that are not closed solids say so (``cull_front_faces = False``),
+    because culling front faces would delete them from the shadow map;
+  - the room is built from the ``RoomPlan``: outer walls, interior walls,
+    the holes of doors and windows (light goes through them), window glass
+    (drawn, but casts no shadow) and, optionally, the ceiling.
+
+World convention: metres, Z up, floor at z = 0.
+"""
+
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Sequence, Tuple
+
+import glm
+import moderngl
+import numpy as np
+
+Vec3 = Tuple[float, float, float]
+
+WALL_COLOR = (0.80, 0.80, 0.78)  # linear albedo
+FLOOR_COLOR = (0.45, 0.33, 0.22)
+CEILING_COLOR = (0.85, 0.85, 0.85)
+GLASS_COLOR = (0.55, 0.70, 0.78)
+FLOOR_THICKNESS = 0.05  # the floor is a thin closed slab under z = 0
+
+
+@dataclass(eq=False)
+class GpuMesh:
+    """Flat-shaded triangles on the GPU.
+
+    Every triangle has its own 3 vertices (so each face can carry its own
+    normal and colour).
+
+    Attributes:
+        positions: float32 x, y, z per vertex (local space, metres).
+        normals: float32 per vertex (the face normal).
+        colors: float32 linear RGB per vertex (0..1).
+        indices: uint32, every triangle (for drawing the image).
+        shadow_indices: uint32, only the opaque triangles (for shadows and
+            for drawing the opaque part), or ``None`` when there are none.
+        glass_indices: uint32, only the see-through triangles (drawn
+            blended, after the opaque ones), or ``None`` when there are none.
+        closed: Whether the mesh is a closed solid (every edge shared by
+            exactly two triangles with opposite directions).
+    """
+
+    positions: moderngl.Buffer
+    normals: moderngl.Buffer
+    colors: moderngl.Buffer
+    indices: moderngl.Buffer
+    index_count: int
+    shadow_indices: Optional[moderngl.Buffer]
+    closed: bool
+    glass_indices: Optional[moderngl.Buffer] = None
+
+    def release(self) -> None:
+        for buffer in (self.positions, self.normals, self.colors, self.indices):
+            buffer.release()
+        for buffer in (self.shadow_indices, self.glass_indices):
+            if buffer is not None:
+                buffer.release()
+
+
+@dataclass(eq=False)
+class SceneObject:
+    """One thing in the room: a shared mesh placed with a model matrix.
+
+    Satisfies the shadow module's ShadowCaster contract (``positions``,
+    ``indices``, ``model``) plus the optional ``cull_front_faces`` hint.
+    """
+
+    name: str
+    mesh: GpuMesh
+    model: glm.mat4
+    # Walls only: interior normal (x, y) and one point of the wall, so a
+    # viewer can hide the walls standing between the camera and the room.
+    wall_normal: Optional[Tuple[float, float]] = None
+    wall_point: Optional[Tuple[float, float]] = None
+
+    @property
+    def positions(self) -> moderngl.Buffer:
+        return self.mesh.positions
+
+    @property
+    def indices(self) -> Optional[moderngl.Buffer]:
+        """Indices of the triangles that block light (opaque ones only)."""
+        return self.mesh.shadow_indices
+
+    @property
+    def cull_front_faces(self) -> bool:
+        """Front-face culling in the depth pass only works on closed solids."""
+        return self.mesh.closed
+
+    @property
+    def casts_shadow(self) -> bool:
+        return self.mesh.shadow_indices is not None
+
+
+class GpuScene:
+    """Room + furniture uploaded to the GPU, kept in sync with the layout.
+
+    Usage::
+
+        gpu = GpuScene(ctx, room)
+        gpu.sync_furniture(layout.items)   # after any add / move / remove
+        casters = gpu.shadow_casters()     # for the shadow maps
+
+    ``version`` grows by one every time something that casts shadows
+    changes, so passes can skip work when nothing moved (dirty flag).
+    """
+
+    def __init__(self, ctx: moderngl.Context, room, ceiling: bool = False) -> None:
+        """
+        Args:
+            ctx: The ModernGL context the buffers belong to.
+            room: The ``RoomPlan``.
+            ceiling: Also build the ceiling (first-person views need it; a
+                view from above does not).
+        """
+        self.ctx = ctx
+        self.room = room
+        self.room_objects: List[SceneObject] = _room_objects(ctx, room, ceiling)
+        self.furniture_objects: List[SceneObject] = []
+        self._model_meshes: Dict[str, GpuMesh] = {}  # catalogue id -> mesh
+        self._furniture_state: Tuple = ()
+        self.version = 0
+
+    @property
+    def objects(self) -> List[SceneObject]:
+        return self.room_objects + self.furniture_objects
+
+    def sync_furniture(self, items: Sequence) -> None:
+        """Mirror ``FurnitureLayout.items`` (``PlacedFurniture`` objects).
+
+        Meshes are created once per catalogue model; only the model
+        matrices are rebuilt. ``version`` changes only if something moved,
+        appeared or disappeared.
+        """
+        state = tuple((id(item.model), item.x, item.y, item.rotation) for item in items)
+        if state == self._furniture_state:
+            return
+        self._furniture_state = state
+        self.furniture_objects = [
+            SceneObject(
+                name=item.model.name,
+                mesh=self._mesh_for(item.model),
+                model=furniture_model_matrix(item.x, item.y, item.rotation),
+            )
+            for item in items
+        ]
+        self.version += 1
+
+    def shadow_casters(self) -> List[SceneObject]:
+        """Everything that blocks light (objects made only of glass do not)."""
+        return [obj for obj in self.objects if obj.casts_shadow]
+
+    def release(self) -> None:
+        for obj in self.room_objects:
+            obj.mesh.release()
+        for mesh in self._model_meshes.values():
+            mesh.release()
+        self._model_meshes.clear()
+
+    def _mesh_for(self, model) -> GpuMesh:
+        mesh = self._model_meshes.get(model.id)
+        if mesh is None:
+            colors = _srgb_to_linear(np.asarray(model.face_colors, dtype=np.float64) / 255.0)
+            mesh = _upload_flat(
+                self.ctx,
+                model.vertices,
+                model.faces,
+                colors,
+                opaque=np.asarray(model.face_alpha) == 255,
+            )
+            self._model_meshes[model.id] = mesh
+        return mesh
+
+
+def furniture_model_matrix(x: float, y: float, rotation: float) -> glm.mat4:
+    """Local -> world for a piece of furniture: rotate about Z, then move.
+
+    Same transform as ``PlacedFurniture.world_vertices`` (the catalogue
+    models are already Z-up, centred on the origin, base at z = 0).
+    """
+    return glm.translate(glm.vec3(x, y, 0.0)) * glm.rotate(rotation, glm.vec3(0, 0, 1))
+
+
+# --- Building meshes -----------------------------------------------------------
+
+
+def _upload_flat(
+    ctx: moderngl.Context,
+    vertices: np.ndarray,
+    faces: np.ndarray,
+    face_colors: np.ndarray,
+    opaque: Optional[np.ndarray] = None,
+) -> GpuMesh:
+    """Upload indexed triangles as flat-shaded ones (3 own vertices each)."""
+    vertices = np.asarray(vertices, dtype=np.float64)
+    faces = np.asarray(faces, dtype=np.int64)
+    corners = vertices[faces]  # (M, 3, 3)
+    normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    lengths = np.linalg.norm(normals, axis=1, keepdims=True)
+    normals = normals / np.maximum(lengths, 1e-12)
+    count = len(faces)
+
+    positions = corners.reshape(-1, 3)
+    per_vertex_normals = np.repeat(normals, 3, axis=0)
+    per_vertex_colors = np.repeat(np.asarray(face_colors, dtype=np.float64), 3, axis=0)
+    indices = np.arange(count * 3, dtype=np.uint32)
+    if opaque is None:
+        opaque = np.ones(count, dtype=bool)
+    shadow = indices.reshape(-1, 3)[opaque].reshape(-1)
+    glass = indices.reshape(-1, 3)[~np.asarray(opaque, dtype=bool)].reshape(-1)
+
+    return GpuMesh(
+        positions=ctx.buffer(positions.astype("f4").tobytes()),
+        normals=ctx.buffer(per_vertex_normals.astype("f4").tobytes()),
+        colors=ctx.buffer(per_vertex_colors.astype("f4").tobytes()),
+        indices=ctx.buffer(indices.tobytes()),
+        index_count=len(indices),
+        shadow_indices=ctx.buffer(shadow.astype("u4").tobytes()) if len(shadow) else None,
+        closed=is_closed(faces),
+        glass_indices=ctx.buffer(glass.astype("u4").tobytes()) if len(glass) else None,
+    )
+
+
+def is_closed(faces: np.ndarray) -> bool:
+    """True if every directed edge a->b has exactly one partner b->a.
+
+    That is what a closed, consistently oriented solid looks like: each
+    edge is shared by two triangles that walk it in opposite directions.
+    A single open panel or a mesh with holes fails the test.
+    """
+    faces = np.asarray(faces, dtype=np.int64)
+    if len(faces) == 0:
+        return False
+    edges = faces[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2)
+    directed = set(map(tuple, edges.tolist()))
+    if len(directed) != len(edges):  # the same directed edge twice
+        return False
+    return all((b, a) in directed for a, b in directed)
+
+
+def _srgb_to_linear(srgb: np.ndarray) -> np.ndarray:
+    """Exact sRGB transfer function: textures are sRGB, lighting is linear."""
+    return np.where(srgb <= 0.04045, srgb / 12.92, ((srgb + 0.055) / 1.055) ** 2.4)
+
+
+class QuadBuilder:
+    """Collects quads (as indexed triangles) for the room's solids."""
+
+    def __init__(self) -> None:
+        self.vertices: List[Vec3] = []
+        self.faces: List[Tuple[int, int, int]] = []
+        self._lookup: Dict[tuple, int] = {}  # rounded coordinates -> index
+
+    def quad(self, corners: Sequence[Vec3], normal: Vec3) -> None:
+        """Planar quad in perimeter order, wound counter-clockwise when seen
+        from the side its normal points to (= front face in OpenGL).
+
+        Corners are shared between quads (same coordinates -> same index),
+        so a closed solid passes :func:`is_closed`.
+        """
+        points = [np.asarray(p, dtype=np.float64) for p in corners]
+        winding = np.cross(points[1] - points[0], points[2] - points[0])
+        if np.dot(winding, normal) < 0:
+            points.reverse()
+        ids = [self._index(p) for p in points]
+        self.faces += [(ids[0], ids[1], ids[2]), (ids[0], ids[2], ids[3])]
+
+    def new_solid(self) -> None:
+        """Start a separate solid: its corners are not shared with the quads
+        added before, so several closed pieces in one mesh stay closed."""
+        self._lookup = {}
+
+    def box(self, low: Vec3, high: Vec3) -> None:
+        x0, y0, z0 = low
+        x1, y1, z1 = high
+        self.quad([(x0, y0, z0), (x0, y1, z0), (x0, y1, z1), (x0, y0, z1)], (-1, 0, 0))
+        self.quad([(x1, y0, z0), (x1, y1, z0), (x1, y1, z1), (x1, y0, z1)], (1, 0, 0))
+        self.quad([(x0, y0, z0), (x1, y0, z0), (x1, y0, z1), (x0, y0, z1)], (0, -1, 0))
+        self.quad([(x0, y1, z0), (x1, y1, z0), (x1, y1, z1), (x0, y1, z1)], (0, 1, 0))
+        self.quad([(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0)], (0, 0, -1))
+        self.quad([(x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)], (0, 0, 1))
+
+    def upload(self, ctx: moderngl.Context, color: Vec3, opaque: bool = True) -> GpuMesh:
+        """Upload every quad in one colour; ``opaque=False`` makes it glass
+        (drawn, but not a shadow caster)."""
+        faces = np.array(self.faces, dtype=np.int64)
+        colors = np.tile(np.asarray(color, dtype=np.float64), (len(faces), 1))
+        return _upload_flat(
+            ctx, np.array(self.vertices), faces, colors, opaque=np.full(len(faces), opaque)
+        )
+
+    def _index(self, point: np.ndarray) -> int:
+        key = tuple(np.round(point, 6))
+        if key not in self._lookup:
+            self._lookup[key] = len(self.vertices)
+            self.vertices.append(tuple(float(v) for v in point))
+        return self._lookup[key]
+
+
+def _room_objects(ctx: moderngl.Context, room, ceiling: bool) -> List[SceneObject]:
+    """Floor (and ceiling) slabs, one object per wall and the window glass.
+
+    Each wall is split into closed blocks around its doors and windows, so
+    light goes through the holes and every block stays a closed solid.
+    """
+    objects: List[SceneObject] = []
+    inner = room.vertex_array
+    outer = room.outer_array
+    normals = room.interior_normals
+    height = room.wall_height
+
+    (ox0, oy0), (ox1, oy1) = outer.min(axis=0), outer.max(axis=0)
+    floor = QuadBuilder()
+    floor.box((ox0, oy0, -FLOOR_THICKNESS), (ox1, oy1, 0.0))
+    objects.append(SceneObject("floor", floor.upload(ctx, FLOOR_COLOR), glm.mat4(1.0)))
+    if ceiling:
+        top = QuadBuilder()
+        top.box((ox0, oy0, height), (ox1, oy1, height + FLOOR_THICKNESS))
+        objects.append(SceneObject("ceiling", top.upload(ctx, CEILING_COLOR), glm.mat4(1.0)))
+
+    glass = QuadBuilder()
+    count = len(inner)
+    for i in range(count):
+        j = (i + 1) % count
+        nx, ny = normals[i]
+        wall = QuadBuilder()
+        # Interior face a -> b; the outer face c -> d is "thickness" behind it.
+        across = (-nx * room.wall_thickness, -ny * room.wall_thickness)
+        _wall_blocks(
+            wall, glass, inner[i], inner[j], outer[i], outer[j], across,
+            room.openings_on(i), height,
+        )
+        objects.append(
+            SceneObject(
+                "wall {}".format(i),
+                wall.upload(ctx, WALL_COLOR),
+                glm.mat4(1.0),
+                wall_normal=(float(nx), float(ny)),
+                wall_point=(float(inner[i][0]), float(inner[i][1])),
+            )
+        )
+
+    for k, partition in enumerate(room.interior_walls):
+        right, left = partition.side(-1.0), partition.side(1.0)
+        nx, ny = partition.normal
+        across = (nx * partition.thickness, ny * partition.thickness)
+        wall = QuadBuilder()
+        _wall_blocks(
+            wall, glass, right.start, right.end, left.start, left.end, across,
+            partition.openings, height,
+        )
+        objects.append(
+            SceneObject("interior wall {}".format(k), wall.upload(ctx, WALL_COLOR), glm.mat4(1.0))
+        )
+
+    if glass.faces:
+        objects.append(
+            SceneObject("window glass", glass.upload(ctx, GLASS_COLOR, opaque=False), glm.mat4(1.0))
+        )
+    return objects
+
+
+def _wall_blocks(
+    builder: QuadBuilder,
+    glass: QuadBuilder,
+    a, b, c, d,
+    across: Tuple[float, float],
+    openings: Sequence,
+    height: float,
+) -> None:
+    """Add one wall, cut around its openings, as closed blocks.
+
+    Args:
+        a, b: Ends of one face of the wall (the one the openings are
+            measured along).
+        c, d: Ends of the other face (they may differ from ``a``/``b`` +
+            ``across`` at mitred corners).
+        across: Vector from the first face to the second one.
+        openings: ``Opening`` objects of this wall (``start``/``end`` along
+            ``a`` -> ``b``, ``sill``/``top`` above the floor).
+    """
+    a, b, c, d = (np.asarray(p, dtype=np.float64) for p in (a, b, c, d))
+    length = float(np.linalg.norm(b - a))
+    if length < 1e-9:
+        return
+    along = (b - a) / length
+    across = np.asarray(across, dtype=np.float64)
+
+    def section(s: float):
+        """Both faces of the wall at distance ``s``: (first face, second face)."""
+        if s <= 1e-9:
+            return a, c
+        if s >= length - 1e-9:
+            return b, d
+        point = a + along * s
+        return point, point + across
+
+    def block(s0: float, s1: float, z0: float, z1: float) -> None:
+        if s1 - s0 < 1e-6 or z1 - z0 < 1e-6:
+            return
+        (p0, q0), (p1, q1) = section(s0), section(s1)
+        builder.new_solid()
+        out_first = (*(-across), 0.0)      # away from the second face
+        out_second = (*across, 0.0)
+        builder.quad([(*p0, z0), (*p1, z0), (*p1, z1), (*p0, z1)], out_first)
+        builder.quad([(*q0, z0), (*q1, z0), (*q1, z1), (*q0, z1)], out_second)
+        builder.quad([(*p0, z0), (*q0, z0), (*q0, z1), (*p0, z1)], (*(-along), 0.0))
+        builder.quad([(*p1, z0), (*q1, z0), (*q1, z1), (*p1, z1)], (*along, 0.0))
+        builder.quad([(*p0, z0), (*p1, z0), (*q1, z0), (*q0, z0)], (0.0, 0.0, -1.0))
+        builder.quad([(*p0, z1), (*p1, z1), (*q1, z1), (*q0, z1)], (0.0, 0.0, 1.0))
+
+    cursor = 0.0
+    for opening in sorted(openings, key=lambda o: o.start):
+        start = min(max(opening.start, cursor), length)
+        end = min(max(opening.end, start), length)
+        sill = min(max(opening.sill, 0.0), height)
+        top = min(max(opening.top, sill), height)
+        block(cursor, start, 0.0, height)     # solid wall before the hole
+        block(start, end, 0.0, sill)          # under a window
+        block(start, end, top, height)        # above the hole (lintel)
+        if opening.kind != "door" and top - sill > 1e-6 and end - start > 1e-6:
+            # The pane, half-way through the wall: drawn, casts no shadow.
+            p0 = a + along * start + across / 2
+            p1 = a + along * end + across / 2
+            glass.quad([(*p0, sill), (*p1, sill), (*p1, top), (*p0, top)], (*(-across), 0.0))
+        cursor = max(cursor, end)
+    block(cursor, length, 0.0, height)

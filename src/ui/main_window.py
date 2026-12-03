@@ -236,7 +236,11 @@ class MainWindow:
                 return
             pieces = editor.layout.items if editor.layout else []
             renderer.draw_first_person(
-                room, area, first_person, [FurnitureView(item) for item in pieces]
+                room,
+                area,
+                first_person,
+                [FurnitureView(item) for item in pieces],
+                editor.light_views(),
             )
         else:
             renderer.draw_orbit(
@@ -246,6 +250,7 @@ class MainWindow:
                 editor.views(),
                 self.cut_walls,
                 editor.player_view(),
+                editor.light_views(),
             )
 
     def _draw_hint(self, screen: pygame.Surface, area: pygame.Rect, text: str) -> None:

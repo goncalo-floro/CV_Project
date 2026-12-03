@@ -23,10 +23,12 @@ if __package__ and __package__.startswith("src."):
     from ..rendering.pipeline import Frame, RenderPipeline
     from ..room_input import RoomInputError, RoomPlan, load_dxf
     from ..scene.catalog import CatalogError, load_catalog
+    from ..scene.luminaires import load_light_presets
 else:
     from rendering.pipeline import Frame, RenderPipeline
     from room_input import RoomInputError, RoomPlan, load_dxf
     from scene.catalog import CatalogError, load_catalog
+    from scene.luminaires import load_light_presets
 
 from .camera import OrbitCamera
 from .file_dialog import FileDialogError, choose_dxf_file
@@ -191,7 +193,14 @@ def run() -> None:
             error_message = str(error)
         for warning in catalog_warnings:
             print("Aviso (catálogo): {}".format(warning))
-        window = MainWindow(Sidebar(models))
+        try:
+            presets, preset_warnings = load_light_presets()
+        except CatalogError as error:
+            presets, preset_warnings = [], []
+            error_message = error_message or str(error)
+        for warning in preset_warnings:
+            print("Aviso (luminárias): {}".format(warning))
+        window = MainWindow(Sidebar(models, presets))
         show_warnings = True  # the warnings box can be closed by clicking it
         try:
             room = load_dxf(current_path)
@@ -356,12 +365,19 @@ def run() -> None:
                             editor.set_room(room)
                             camera.reset()
                     elif layout.sidebar.collidepoint(event.pos):
+                        adjust = window.sidebar.adjust_button_at(event.pos)
                         if window.sidebar.delete_button_at(event.pos):
                             editor.delete_selected()
+                        elif adjust is not None:
+                            editor.adjust_selected(*adjust)  # +/- of a light
                         else:
                             model = window.sidebar.model_at(event.pos)
+                            preset = window.sidebar.preset_at(event.pos)
                             if model is not None and room is not None:
                                 editor.start_new(model)
+                                drag_mode = "furniture"
+                            elif preset is not None and room is not None:
+                                editor.start_new_light(preset)
                                 drag_mode = "furniture"
                     elif (
                         room is not None

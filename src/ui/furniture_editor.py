@@ -10,19 +10,26 @@ invalid spot cancels the drag (a moved piece goes back where it was).
 
 The person (the room's :class:`Player`, a yellow circle) is dragged the
 same way, but it is never selected, rotated or deleted.
+
+Lights (``scene.luminaires``) are placed, moved, selected and deleted the
+same way too (a sidebar card starts a new one). Where a light is dropped
+decides how it is mounted (see ``luminaires.drop_light``); a selected
+light is edited with the sidebar's +/- buttons (:meth:`adjust_selected`)
+and is not rotated.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import radians, tau
-from typing import TYPE_CHECKING, List, Optional, Tuple
+from typing import TYPE_CHECKING, List, Optional, Tuple, Union
 
 import pygame
 
 from .camera import OrbitCamera
 from .room_view import (
     FurnitureView,
+    LightView,
     PlayerView,
     item_depth,
     player_hull,
@@ -32,8 +39,22 @@ from .room_view import (
 
 if __package__ and __package__.startswith("src."):
     from ..scene.furniture import FurnitureLayout, PlacedFurniture
+    from ..scene.luminaires import (
+        LightPreset,
+        PlacedLight,
+        can_place_light,
+        drop_light,
+        light_color,
+    )
 else:
     from scene.furniture import FurnitureLayout, PlacedFurniture
+    from scene.luminaires import (
+        LightPreset,
+        PlacedLight,
+        can_place_light,
+        drop_light,
+        light_color,
+    )
 
 if TYPE_CHECKING:
     from src.room_input.models import RoomPlan
@@ -73,6 +94,28 @@ class _Drag:
 
 
 @dataclass
+class _LightDrag:
+    """A light following the mouse (same meaning as in :class:`_Drag`).
+
+    Attributes:
+        preset: The card the light comes from.
+        light: The existing light being moved, or ``None`` for a new one.
+        candidate: The light as it would be dropped here (its mount comes
+            from what is under the mouse); the original light itself until
+            the mouse moves.
+    """
+
+    preset: LightPreset
+    light: Optional[PlacedLight]
+    x: float
+    y: float
+    offset: Tuple[float, float] = (0.0, 0.0)
+    visible: bool = False
+    valid: bool = False
+    candidate: Optional[PlacedLight] = None
+
+
+@dataclass
 class _PlayerDrag:
     """The person following the mouse (same meaning as in :class:`_Drag`)."""
 
@@ -88,9 +131,10 @@ class FurnitureEditor:
 
     def __init__(self) -> None:
         self.layout: Optional[FurnitureLayout] = None
-        self.selected: Optional[PlacedFurniture] = None
+        self.selected: Optional[Union[PlacedFurniture, PlacedLight]] = None
         self._drag: Optional[_Drag] = None
         self._player_drag: Optional[_PlayerDrag] = None
+        self._light_drag: Optional[_LightDrag] = None
 
     def set_room(self, room: Optional[RoomPlan]) -> None:
         """Start an empty layout for a newly loaded room (the person is put
@@ -99,10 +143,15 @@ class FurnitureEditor:
         self.selected = None
         self._drag = None
         self._player_drag = None
+        self._light_drag = None
 
     @property
     def dragging(self) -> bool:
-        return self._drag is not None or self._player_drag is not None
+        return (
+            self._drag is not None
+            or self._player_drag is not None
+            or self._light_drag is not None
+        )
 
     # --- Mouse -------------------------------------------------------------
 
@@ -112,6 +161,13 @@ class FurnitureEditor:
             return
         self.selected = None
         self._drag = _Drag(model, None, 0.0, 0.0, 0.0)
+
+    def start_new_light(self, preset: LightPreset) -> None:
+        """Start dragging a new light taken from the sidebar."""
+        if self.layout is None:
+            return
+        self.selected = None
+        self._light_drag = _LightDrag(preset, None, 0.0, 0.0)
 
     def press(self, pos: Tuple[int, int], camera: OrbitCamera) -> bool:
         """Left click in the room view.
@@ -130,6 +186,17 @@ class FurnitureEditor:
             offset = (player.x - floor[0], player.y - floor[1]) if floor else (0.0, 0.0)
             self._player_drag = _PlayerDrag(player.x, player.y, offset)
             return True
+        # Lights before furniture: they are small and drawn on top.
+        light = self.light_at(pos, camera)
+        if light is not None:
+            self.selected = light
+            x, y, _ = light.position
+            floor = camera.screen_to_floor(pos)
+            offset = (x - floor[0], y - floor[1]) if floor else (0.0, 0.0)
+            self._light_drag = _LightDrag(
+                light.preset, light, x, y, offset, True, True, light
+            )
+            return True
         item = self.item_at(pos, camera)
         self.selected = item
         if item is None:
@@ -145,7 +212,7 @@ class FurnitureEditor:
         self, pos: Tuple[int, int], room_area: pygame.Rect, camera: OrbitCamera
     ) -> None:
         """Mouse moved while dragging: follow the floor point under it."""
-        drag = self._drag or self._player_drag
+        drag = self._drag or self._player_drag or self._light_drag
         if drag is None:
             return
         floor = camera.screen_to_floor(pos) if room_area.collidepoint(pos) else None
@@ -160,6 +227,7 @@ class FurnitureEditor:
         view switches to first person); a moved piece stays where it was."""
         self._drag = None
         self._player_drag = None
+        self._light_drag = None
 
     def release(self) -> None:
         """Mouse button released: drop the piece if the spot is valid."""
@@ -168,6 +236,10 @@ class FurnitureEditor:
             if player_drag.visible and player_drag.valid:
                 self.layout.player.x = player_drag.x
                 self.layout.player.y = player_drag.y
+            return
+        light_drag, self._light_drag = self._light_drag, None
+        if light_drag is not None and self.layout is not None:
+            self._drop_light(light_drag)
             return
         drag, self._drag = self._drag, None
         if drag is None or self.layout is None:
@@ -181,6 +253,30 @@ class FurnitureEditor:
             item = drag.item
             item.x, item.y, item.rotation = drag.x, drag.y, drag.rotation
         self.selected = item
+
+    def _drop_light(self, drag: _LightDrag) -> None:
+        if not (drag.visible and drag.valid) or drag.candidate is None:
+            return  # cancelled: a new light is discarded, a moved one stays put
+        if drag.light is None:
+            self.layout.add_light(drag.candidate)
+            self.selected = drag.candidate
+        else:
+            if drag.candidate is not drag.light:
+                drag.light.take_place(drag.candidate)
+            self.selected = drag.light
+
+    def light_at(
+        self, pos: Tuple[int, int], camera: OrbitCamera
+    ) -> Optional[PlacedLight]:
+        """Light under the mouse: the nearest one whose box covers ``pos``."""
+        if self.layout is None:
+            return None
+        hits = [
+            light
+            for light in self.layout.lights
+            if point_in_hull(pos, screen_hull(camera, light))
+        ]
+        return min(hits, key=lambda light: item_depth(camera, light), default=None)
 
     def item_at(
         self, pos: Tuple[int, int], camera: OrbitCamera
@@ -207,8 +303,10 @@ class FurnitureEditor:
         even when some angles in between are blocked. Returns whether
         something rotated.
         """
-        if self._player_drag is not None:
-            return False  # the person is turned in first person, not here
+        if self._player_drag is not None or self._light_drag is not None:
+            return False  # the person is turned in first person; lights do not turn
+        if isinstance(self.selected, PlacedLight):
+            return False
         if self._drag is not None:
             self._drag.rotation = (self._drag.rotation + steps * ROTATION_STEP) % tau
             self._update_validity()
@@ -225,12 +323,22 @@ class FurnitureEditor:
         return False  # no other angle fits here
 
     def delete_selected(self) -> bool:
-        """Remove the selected piece from the room."""
-        if self.selected is None or self.layout is None or self._drag is not None:
+        """Remove the selected piece (and the lights on it), or the selected light."""
+        if self.selected is None or self.layout is None or self.dragging:
             return False
-        self.layout.remove(self.selected)
+        if isinstance(self.selected, PlacedLight):
+            self.layout.remove_light(self.selected)
+        else:
+            self.layout.remove(self.selected)
         self.selected = None
         return True
+
+    def adjust_selected(self, what: str, steps: int) -> bool:
+        """+/- buttons: change the selected light's flux, colour or height
+        (``luminaires.FLUX`` / ``KELVIN`` / ``HEIGHT``)."""
+        if not isinstance(self.selected, PlacedLight) or self.dragging:
+            return False
+        return self.selected.adjust(what, steps)
 
     # --- Drawing -----------------------------------------------------------
 
@@ -257,6 +365,36 @@ class FurnitureEditor:
                 )
         return views
 
+    def light_views(self) -> List[LightView]:
+        """What to draw for the lights: the placed ones (following a piece
+        of furniture while it is dragged) plus the dragged one."""
+        if self.layout is None:
+            return []
+        drag, piece_drag = self._light_drag, self._drag
+        ghost_host = None
+        if piece_drag is not None and piece_drag.item is not None and piece_drag.visible:
+            ghost_host = PlacedFurniture(
+                piece_drag.model, piece_drag.x, piece_drag.y, piece_drag.rotation
+            )
+        moving = drag is not None and drag.candidate is not drag.light
+        views = []
+        for light in self.layout.lights:
+            if moving and light is drag.light:
+                continue  # drawn at its new place below
+            shown = light
+            if ghost_host is not None and light.host is piece_drag.item:
+                shown = replace(light, host=ghost_host)
+            box = SELECTED_COLOR if light is self.selected else None
+            views.append(LightView(shown, marker_color(light.kelvin), box))
+        if moving and drag.visible and drag.candidate is not None:
+            if drag.valid:
+                views.append(
+                    LightView(drag.candidate, marker_color(drag.candidate.kelvin), VALID_COLOR)
+                )
+            else:
+                views.append(LightView(drag.candidate, INVALID_COLOR, INVALID_COLOR))
+        return views
+
     def player_view(self) -> Optional[PlayerView]:
         """How to draw the person: where it is (or is being dragged to)."""
         if self.layout is None:
@@ -271,6 +409,15 @@ class FurnitureEditor:
         return PlayerView(drag.x, drag.y, player.yaw, player.radius, color)
 
     def _update_validity(self) -> None:
+        if self._light_drag is not None:
+            drag = self._light_drag
+            drag.valid = False
+            if drag.visible and self.layout is not None:
+                drag.candidate = drop_light(
+                    self.layout, drag.preset, drag.x, drag.y, like=drag.light
+                )
+                drag.valid = can_place_light(self.layout, drag.candidate, ignore=drag.light)
+            return
         if self._player_drag is not None:
             drag = self._player_drag
             drag.valid = (
@@ -287,3 +434,8 @@ class FurnitureEditor:
                 drag.model, drag.x, drag.y, drag.rotation, ignore=drag.item
             )
         )
+
+
+def marker_color(kelvin: float) -> Tuple[int, int, int]:
+    """Colour of a light's marker: its colour temperature, as 0-255 sRGB."""
+    return tuple(int(round(255 * c ** (1 / 2.2))) for c in light_color(kelvin))

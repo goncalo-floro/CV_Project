@@ -484,6 +484,22 @@ class PlayerView:
         self.color = color
 
 
+class LightView:
+    """How to draw one light (a ``scene.luminaires.PlacedLight``).
+
+    Args:
+        light: The light (its ``position``, ``floor_point``, ``kind``...).
+        color: Colour of its marker.
+        box_color: Colour of the box drawn around it on top (selection,
+            or green / red while it is dragged), or ``None``.
+    """
+
+    def __init__(self, light, color: _Color, box_color: Optional[_Color] = None) -> None:
+        self.light = light
+        self.color = color
+        self.box_color = box_color
+
+
 _PLAYER_SEGMENTS = 24  # straight pieces of the circle
 
 

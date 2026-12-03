@@ -4,9 +4,10 @@ Simulador de interiores com medidas reais, entrada de divisões e planeamento de
 
 ## Como correr
 
-Requer Python 3. Dependências (`requirements.txt`): Pygame (janela), NumPy e
-PyGLM (matemática vetorial e matrizes), ezdxf (leitura de DXF do AutoCAD),
-Trimesh (modelos glTF) e Pillow (texturas).
+Requer Python 3 e uma placa gráfica com OpenGL 3.3. Dependências
+(`requirements.txt`): Pygame (janela, eventos e interface 2D), ModernGL
+(desenho 3D na GPU), NumPy e PyGLM (matemática vetorial e matrizes), ezdxf
+(leitura de DXF do AutoCAD), Trimesh (modelos glTF) e Pillow (texturas).
 
 **Windows (PowerShell):**
 
@@ -52,9 +53,10 @@ CV_Project/
 │       ├── file_dialog.py      # Seletor de ficheiros
 │       ├── first_person.py     # Câmara em primeira pessoa, andar e colisões
 │       ├── furniture_editor.py # Colocar, selecionar, mover, rodar e apagar móveis
+│       ├── gl_view.py          # Desenho 3D com ModernGL (sala, móveis, interface)
 │       ├── main_window.py      # Janela e controlos
 │       ├── pipeline_panel.py   # Painel com as fases da pipeline
-│       ├── room_view.py        # Desenho da sala e dos móveis (vista de cima e 1.ª pessoa)
+│       ├── room_view.py        # Geometria da sala (faces, aberturas) e seleção com o rato
 │       └── sidebar.py          # Barra lateral com o catálogo
 ├── requirements.txt
 ├── CREDITS.md      # Autores e licenças dos modelos/texturas externos
@@ -164,6 +166,8 @@ desliza ao longo deles.
 Em cada frame corre a pipeline de [src/rendering/pipeline.py](src/rendering/pipeline.py)
 (Shadow maps → G-buffer → PBR shading → Lux map). Por agora as fases são
 *placeholders*: não produzem imagem, e a vista mostra a pré-visualização feita
-com Pygame. O painel à direita lista as fases e o estado de cada uma; clicar
+com ModernGL ([src/ui/gl_view.py](src/ui/gl_view.py)). A janela é uma janela
+OpenGL e cada fase recebe o contexto ModernGL em `Frame.context`; quando a
+última fase devolver uma `moderngl.Texture`, é essa imagem que aparece na vista. O painel à direita lista as fases e o estado de cada uma; clicar
 numa fase liga-a ou desliga-a (uma fase desligada é saltada e a seguinte recebe
 o resultado da anterior).

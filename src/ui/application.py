@@ -3,11 +3,16 @@
 :func:`run` owns the main loop: it creates the Pygame window, loads the
 default room, and then, 60 times per second, processes the input events
 (mouse, keyboard, window resizes) and redraws the whole window.
+
+The window is an OpenGL window (Pygame creates it, ModernGL draws in it):
+the 3D view is drawn on the GPU, and the 2D interface is drawn with Pygame
+on an off-screen surface that is laid over it (see ``ui.gl_view``).
 """
 
 from pathlib import Path
 from typing import Tuple
 
+import moderngl
 import pygame
 
 
@@ -27,7 +32,8 @@ from .camera import OrbitCamera
 from .file_dialog import FileDialogError, choose_dxf_file
 from .first_person import FirstPersonCamera
 from .furniture_editor import FurnitureEditor
-from .main_window import MainWindow
+from .gl_view import GLRenderer
+from .main_window import BACKGROUND_COLOR, MainWindow
 from .sidebar import Sidebar
 
 
@@ -76,13 +82,36 @@ def initial_window_size() -> Tuple[int, int]:
     return width, height
 
 
-def _resize_screen(
-    screen: pygame.Surface, width: int, height: int
-) -> pygame.Surface:
-    """Recreate the window surface with a new size (no-op if unchanged/invalid)."""
-    if width <= 0 or height <= 0 or screen.get_size() == (width, height):
-        return screen
-    return pygame.display.set_mode((width, height), pygame.RESIZABLE)
+_WINDOW_FLAGS = pygame.OPENGL | pygame.DOUBLEBUF | pygame.RESIZABLE
+
+
+def _open_window(size: Tuple[int, int]) -> moderngl.Context:
+    """Open the OpenGL window (OpenGL 3.3 core) and return its context.
+
+    4x multisampling (smoother edges) is asked for first; if the driver
+    refuses it, the window is opened without it.
+    """
+    pygame.display.gl_set_attribute(pygame.GL_CONTEXT_MAJOR_VERSION, 3)
+    pygame.display.gl_set_attribute(pygame.GL_CONTEXT_MINOR_VERSION, 3)
+    pygame.display.gl_set_attribute(
+        pygame.GL_CONTEXT_PROFILE_MASK, pygame.GL_CONTEXT_PROFILE_CORE
+    )
+    pygame.display.gl_set_attribute(pygame.GL_DEPTH_SIZE, 24)
+    try:
+        pygame.display.gl_set_attribute(pygame.GL_MULTISAMPLEBUFFERS, 1)
+        pygame.display.gl_set_attribute(pygame.GL_MULTISAMPLESAMPLES, 4)
+        pygame.display.set_mode(size, _WINDOW_FLAGS)
+    except pygame.error:
+        pygame.display.gl_set_attribute(pygame.GL_MULTISAMPLEBUFFERS, 0)
+        pygame.display.gl_set_attribute(pygame.GL_MULTISAMPLESAMPLES, 0)
+        pygame.display.set_mode(size, _WINDOW_FLAGS)
+    return moderngl.create_context(require=330)
+
+
+def _window_size() -> Tuple[int, int]:
+    """Current size of the window (an OpenGL window resizes by itself)."""
+    width, height = pygame.display.get_window_size()
+    return max(1, width), max(1, height)
 
 
 def _report_warnings(path: Path, room: RoomPlan) -> None:
@@ -113,8 +142,11 @@ def run() -> None:
     """
     pygame.init()
     try:
-        screen = pygame.display.set_mode(initial_window_size(), pygame.RESIZABLE)
+        context = _open_window(initial_window_size())
         pygame.display.set_caption("Interior Design Simulator")
+        renderer = GLRenderer(context)
+        # The 2D interface is drawn here, then laid over the 3D view.
+        screen = pygame.Surface(_window_size(), pygame.SRCALPHA)
         camera = OrbitCamera()
         editor = FurnitureEditor()
         walker = FirstPersonCamera()
@@ -159,21 +191,17 @@ def run() -> None:
             layout = window.layout(screen.get_size())
             for event in pygame.event.get():
                 # Window resized (different events depending on the platform
-                # and Pygame version, so all of them are handled).
+                # and Pygame version, so all of them are handled): the
+                # interface surface follows the window's new size.
                 if event.type in (
                     pygame.VIDEORESIZE,
                     pygame.WINDOWRESIZED,
                     pygame.WINDOWSIZECHANGED,
+                    pygame.WINDOWMAXIMIZED,
+                    pygame.WINDOWRESTORED,
                 ):
-                    if event.type == pygame.VIDEORESIZE:
-                        width, height = event.size
-                    else:
-                        width, height = event.x, event.y
-                    screen = _resize_screen(screen, width, height)
-                    layout = window.layout(screen.get_size())
-                elif event.type in (pygame.WINDOWMAXIMIZED, pygame.WINDOWRESTORED):
-                    width, height = pygame.display.get_window_size()
-                    screen = _resize_screen(screen, width, height)
+                    if screen.get_size() != _window_size():
+                        screen = pygame.Surface(_window_size(), pygame.SRCALPHA)
                     layout = window.layout(screen.get_size())
 
                 # Quit: window close button (the "Sair" button is below).
@@ -333,6 +361,7 @@ def run() -> None:
             # First person: walk with the keys held now, for the time the
             # last frame took (capped, so a slow frame is not a big jump),
             # then run the render pipeline.
+            image = None  # the pipeline's output, when it gives one
             if first_person and room is not None and editor.layout is not None:
                 pressed = pygame.key.get_pressed()
                 forward = right = 0
@@ -349,13 +378,31 @@ def run() -> None:
                     running_key,
                     editor.layout,
                 )
-                pipeline.run(
-                    Frame(room, editor.layout.items, walker, layout.room_area.size)
+                image = pipeline.run(
+                    Frame(
+                        room,
+                        editor.layout.items,
+                        walker,
+                        layout.room_area.size,
+                        context,
+                    )
                 )
+                if not isinstance(image, moderngl.Texture):
+                    image = None
 
-            # Redraw everything from scratch every frame. While the pipeline
-            # gives no image (its passes are placeholders), the view is the
-            # Pygame preview.
+            # Redraw everything from scratch every frame: the 3D view on the
+            # GPU (the pipeline's image, or the preview while it gives
+            # none), then the 2D interface over it.
+            renderer.begin_frame(screen.get_size(), BACKGROUND_COLOR)
+            window.draw_view(
+                renderer,
+                layout,
+                room,
+                camera,
+                editor,
+                walker if first_person else None,
+                image,
+            )
             window.draw(
                 screen,
                 room,
@@ -367,6 +414,7 @@ def run() -> None:
                 walker if first_person else None,
                 pipeline,
             )
+            renderer.draw_overlay(screen)
             pygame.display.flip()  # show the finished frame
             clock.tick(60)  # limit to 60 frames per second
     finally:

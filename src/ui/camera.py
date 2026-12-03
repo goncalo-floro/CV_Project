@@ -204,6 +204,30 @@ class OrbitCamera:
             )
         )
 
+    def fit(self, points: Sequence[Point3D], target: Point3D, area: pygame.Rect) -> bool:
+        """Fit ``points`` in ``area`` (see :meth:`project_points`) and keep
+        the matrices for drawing and picking; ``False`` if nothing fits."""
+        return bool(self.project_points(points, target, area))
+
+    def gl_matrices(
+        self, depth_range: float = 1000.0
+    ) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+        """``(view, projection)`` of the last fit, for the GPU.
+
+        The same matrices as the picking uses, except that the projection
+        keeps every depth within ``depth_range`` metres of the target
+        (camera-space z from ``-depth_range`` to ``+depth_range``) instead
+        of -1..1, so the depth buffer does not clip the room. Only the
+        third row changes, so x and y (what is picked) are identical.
+        Returns ``None`` before the first successful fit.
+        """
+        if self._last_projection is None:
+            return None
+        projection = self._last_projection.copy()
+        # ortho(near = -d, far = d): z_ndc = -z / d.
+        projection[2, :] = (0.0, 0.0, -1.0 / depth_range, 0.0)
+        return self._last_view, projection
+
     def project_array(
         self, points: np.ndarray
     ) -> Optional[Tuple[np.ndarray, np.ndarray]]:

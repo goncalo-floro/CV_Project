@@ -114,6 +114,32 @@ def _window_size() -> Tuple[int, int]:
     return max(1, width), max(1, height)
 
 
+def _lock_mouse(locked: bool, anchor: Tuple[int, int]) -> None:
+    """Capture the mouse for the first-person view, or give it back.
+
+    Captured, the cursor is hidden, kept inside the window and put on
+    ``anchor`` (the centre of the 3D view); every frame
+    :func:`_mouse_look` turns how far it moved into a camera turn and puts
+    it back there, so it never wanders over the buttons. Movements still
+    queued from before the change are dropped, so the view does not jump.
+    """
+    pygame.mouse.set_visible(not locked)
+    pygame.event.set_grab(locked)
+    if locked:
+        pygame.mouse.set_pos(anchor)
+    pygame.event.clear(pygame.MOUSEMOTION)
+
+
+def _mouse_look(walker: FirstPersonCamera, anchor: Tuple[int, int]) -> None:
+    """Turn the camera by how far the captured mouse moved from ``anchor``
+    since the last frame, then put the mouse back on ``anchor``."""
+    x, y = pygame.mouse.get_pos()
+    dx, dy = x - anchor[0], y - anchor[1]
+    if dx or dy:
+        walker.look(dx, dy)
+        pygame.mouse.set_pos(anchor)
+
+
 def _report_warnings(path: Path, room: RoomPlan) -> None:
     """Print the full list of import warnings; the window shows a summary."""
     for warning in room.warnings:
@@ -136,7 +162,9 @@ def run() -> None:
     where the first-person view starts.
 
     First person ("Primeira pessoa" button, "Voltar" to come back): WASD or
-    the arrow keys walk (Shift runs) and dragging the mouse looks around.
+    the arrow keys walk (Shift runs) and the mouse is captured: moving it
+    looks around. ``Esc`` frees the mouse (to use the buttons and the
+    pipeline panel); clicking the view captures it again.
     The render pipeline runs every frame (its passes are placeholders for
     now).
     """
@@ -184,6 +212,9 @@ def run() -> None:
         rotate_hold = None
         # True while walking around in first person, False in the editor.
         first_person = False
+        # In first person: True while the mouse is captured (moving it looks
+        # around), False after Esc (the cursor is free to click buttons).
+        mouse_locked = False
 
         # --- Main loop: handle events, then redraw ------------------------
         while running:
@@ -213,6 +244,17 @@ def run() -> None:
                     if not first_person:
                         camera.reset()
 
+                # Esc in first person: give the mouse back (click the view
+                # to capture it again).
+                elif (
+                    event.type == pygame.KEYDOWN
+                    and event.key == pygame.K_ESCAPE
+                    and first_person
+                ):
+                    if mouse_locked:
+                        mouse_locked = False
+                        _lock_mouse(False, layout.room_area.center)
+
                 # The keys below only edit furniture: not in first person
                 # (WASD / arrows are read every frame instead, see below).
                 elif event.type in (pygame.KEYDOWN, pygame.KEYUP) and first_person:
@@ -237,11 +279,24 @@ def run() -> None:
                 # The key release is not received if the window loses focus.
                 elif event.type == pygame.WINDOWFOCUSLOST:
                     rotate_hold = None
+                    if mouse_locked:  # never keep the mouse of another window
+                        mouse_locked = False
+                        _lock_mouse(False, layout.room_area.center)
                 elif event.type == pygame.KEYDOWN and event.key in (
                     pygame.K_DELETE,
                     pygame.K_BACKSPACE,
                 ):
                     editor.delete_selected()
+
+                # Mouse captured (first person): its movement is read once per
+                # frame (see ``_mouse_look`` below), and its clicks do nothing
+                # (the hidden cursor is not pointing at any button).
+                elif (
+                    event.type
+                    in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP)
+                    and mouse_locked
+                ):
+                    pass
 
                 # Left click: warnings box, buttons, or start panning.
                 elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
@@ -261,15 +316,20 @@ def run() -> None:
                         rotate_hold = None
                         if first_person:
                             walker.enter(editor.layout)
+                        # The mouse is captured on entering first person
+                        # and given back on leaving it.
+                        mouse_locked = first_person
+                        _lock_mouse(mouse_locked, layout.room_area.center)
                         continue
                     if first_person:
                         # A pipeline row switches that pass on / off;
-                        # dragging in the view looks around.
+                        # clicking the view captures the mouse again.
                         pass_index = window.pipeline_panel.pass_at(event.pos)
                         if pass_index is not None:
                             pipeline.toggle(pass_index)
                         elif layout.room_area.collidepoint(event.pos):
-                            drag_mode = "look"
+                            mouse_locked = True
+                            _lock_mouse(True, layout.room_area.center)
                         continue
                     if layout.open_button.collidepoint(event.pos):  # "Abrir projeto"
                         try:
@@ -316,7 +376,8 @@ def run() -> None:
                 elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 3:
                     if first_person:
                         if layout.room_area.collidepoint(event.pos):
-                            drag_mode = "look"
+                            mouse_locked = True
+                            _lock_mouse(True, layout.room_area.center)
                     elif drag_mode != "furniture":  # never interrupt a piece drag
                         drag_mode = "orbit"
                 elif (
@@ -332,9 +393,7 @@ def run() -> None:
                 # Mouse moved while dragging: ``event.rel`` is the movement in
                 # pixels since the previous event.
                 elif event.type == pygame.MOUSEMOTION and drag_mode:
-                    if drag_mode == "look":
-                        walker.look(*event.rel)
-                    elif drag_mode == "furniture":
+                    if drag_mode == "furniture":
                         editor.move(event.pos, layout.room_area, camera)
                     elif drag_mode == "orbit":
                         camera.orbit(*event.rel)
@@ -349,6 +408,11 @@ def run() -> None:
                         window.sidebar.scroll_by(event.y)  # scroll the catalogue
                     else:
                         camera.zoom_by(event.y)
+
+            # Captured mouse: look around by as much as it moved, and keep
+            # it pinned on the centre of the view.
+            if mouse_locked and pygame.key.get_focused():
+                _mouse_look(walker, layout.room_area.center)
 
             # Q / E held down: one more step each time the interval passes.
             if rotate_hold is not None:
@@ -413,6 +477,7 @@ def run() -> None:
                 show_warnings,
                 walker if first_person else None,
                 pipeline,
+                mouse_locked,
             )
             renderer.draw_overlay(screen)
             pygame.display.flip()  # show the finished frame

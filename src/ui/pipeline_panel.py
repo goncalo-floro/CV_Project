@@ -58,7 +58,8 @@ class PipelinePanel:
         )
 
         reports = {report.name: report for report in pipeline.last_reports}
-        mouse = pygame.mouse.get_pos()
+        # No hover while the mouse is captured by the first-person view.
+        mouse = pygame.mouse.get_pos() if pygame.mouse.get_visible() else (-1, -1)
         top = rect.top + 42
         self._rows = []
         for index, render_pass in enumerate(pipeline.passes):

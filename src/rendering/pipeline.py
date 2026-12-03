@@ -13,10 +13,16 @@ The plan (see the project presentation) is a deferred renderer:
 4. :class:`LuxMapPass`: compute the illuminance (lux) on the floor / work
    plane and show it as a colour map.
 
-None of the passes is implemented yet: :meth:`RenderPass.run` does nothing
-and returns ``None``. Each pass can be switched off (``enabled``), e.g. to
-compare the image with and without shadows: a disabled pass is skipped and
-the next one receives the previous output unchanged.
+A pass that is not implemented yet hands the previous output on
+unchanged (:meth:`RenderPass.run`). Each pass can be switched off
+(``enabled``), e.g. to compare the image with and without shadows: a
+disabled pass is skipped and the next one receives the previous output
+unchanged.
+
+Implemented so far: the shadow maps (``rendering.shadow_pass``) and, until
+the G-buffer and PBR exist, a provisional image with the luminaires' direct
+light and shadows (``rendering.direct_light_pass``). Both need lights in
+the frame (``Frame.lights``); without them they do nothing.
 
 The pipeline runs every frame in first-person mode, so the structure is in
 place. The window is an OpenGL window and every pass gets its ModernGL
@@ -58,7 +64,8 @@ class RenderPass:
 
     ``run`` receives the frame and the output of the previous pass and
     returns its own output (e.g. a ``moderngl.Texture``). Subclasses that
-    are not implemented yet keep this default, which returns ``None``.
+    are not implemented yet keep this default, which hands the previous
+    output on (so a placeholder does not erase an earlier pass's image).
     """
 
     name = "?"
@@ -68,13 +75,7 @@ class RenderPass:
         self.enabled = True
 
     def run(self, frame: Frame, previous: Any) -> Any:
-        return None
-
-
-class ShadowMapPass(RenderPass):
-    """Depth maps of the scene as seen from each lamp."""
-
-    name = "Shadow maps"
+        return previous
 
 
 class GBufferPass(RenderPass):
@@ -105,18 +106,27 @@ class PassReport:
     milliseconds: float  # 0 when the pass was skipped
 
 
+def _default_passes() -> List[RenderPass]:
+    """The pipeline's passes, in order. Imported here, not at the top,
+    because those modules import :class:`RenderPass` from this one."""
+    from .direct_light_pass import DirectLightPreviewPass
+    from .shadow_pass import ShadowMapPass
+
+    shadows = ShadowMapPass()
+    return [
+        shadows,
+        GBufferPass(),
+        PBRShadingPass(),
+        DirectLightPreviewPass(shadows),
+        LuxMapPass(),
+    ]
+
+
 @dataclass
 class RenderPipeline:
     """Runs the passes in order, each one receiving the previous output."""
 
-    passes: List[RenderPass] = field(
-        default_factory=lambda: [
-            ShadowMapPass(),
-            GBufferPass(),
-            PBRShadingPass(),
-            LuxMapPass(),
-        ]
-    )
+    passes: List[RenderPass] = field(default_factory=_default_passes)
     last_reports: List[PassReport] = field(default_factory=list)
 
     def run(self, frame: Frame) -> Optional[Any]:

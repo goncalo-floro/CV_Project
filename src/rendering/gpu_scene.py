@@ -13,7 +13,10 @@ Design (see docs/sombras/integracao.md):
   - transparent faces (glass, glTF alphaMode BLEND) are left out of the
     shadow index buffer: glass lets light through;
   - meshes that are not closed solids say so (``cull_front_faces = False``),
-    because culling front faces would delete them from the shadow map.
+    because culling front faces would delete them from the shadow map;
+  - the room is built from the ``RoomPlan``: outer walls, interior walls,
+    the holes of doors and windows (light goes through them), window glass
+    (drawn, but casts no shadow) and, optionally, the ceiling.
 
 World convention: metres, Z up, floor at z = 0.
 """
@@ -29,6 +32,8 @@ Vec3 = Tuple[float, float, float]
 
 WALL_COLOR = (0.80, 0.80, 0.78)  # linear albedo
 FLOOR_COLOR = (0.45, 0.33, 0.22)
+CEILING_COLOR = (0.85, 0.85, 0.85)
+GLASS_COLOR = (0.55, 0.70, 0.78)
 FLOOR_THICKNESS = 0.05  # the floor is a thin closed slab under z = 0
 
 
@@ -44,8 +49,10 @@ class GpuMesh:
         normals: float32 per vertex (the face normal).
         colors: float32 linear RGB per vertex (0..1).
         indices: uint32, every triangle (for drawing the image).
-        shadow_indices: uint32, only the opaque triangles (for shadows), or
-            ``None`` when there are none.
+        shadow_indices: uint32, only the opaque triangles (for shadows and
+            for drawing the opaque part), or ``None`` when there are none.
+        glass_indices: uint32, only the see-through triangles (drawn
+            blended, after the opaque ones), or ``None`` when there are none.
         closed: Whether the mesh is a closed solid (every edge shared by
             exactly two triangles with opposite directions).
     """
@@ -57,12 +64,14 @@ class GpuMesh:
     index_count: int
     shadow_indices: Optional[moderngl.Buffer]
     closed: bool
+    glass_indices: Optional[moderngl.Buffer] = None
 
     def release(self) -> None:
         for buffer in (self.positions, self.normals, self.colors, self.indices):
             buffer.release()
-        if self.shadow_indices is not None:
-            self.shadow_indices.release()
+        for buffer in (self.shadow_indices, self.glass_indices):
+            if buffer is not None:
+                buffer.release()
 
 
 @dataclass(eq=False)
@@ -113,9 +122,17 @@ class GpuScene:
     changes, so passes can skip work when nothing moved (dirty flag).
     """
 
-    def __init__(self, ctx: moderngl.Context, room) -> None:
+    def __init__(self, ctx: moderngl.Context, room, ceiling: bool = False) -> None:
+        """
+        Args:
+            ctx: The ModernGL context the buffers belong to.
+            room: The ``RoomPlan``.
+            ceiling: Also build the ceiling (first-person views need it; a
+                view from above does not).
+        """
         self.ctx = ctx
-        self.room_objects: List[SceneObject] = _room_objects(ctx, room)
+        self.room = room
+        self.room_objects: List[SceneObject] = _room_objects(ctx, room, ceiling)
         self.furniture_objects: List[SceneObject] = []
         self._model_meshes: Dict[str, GpuMesh] = {}  # catalogue id -> mesh
         self._furniture_state: Tuple = ()
@@ -207,6 +224,7 @@ def _upload_flat(
     if opaque is None:
         opaque = np.ones(count, dtype=bool)
     shadow = indices.reshape(-1, 3)[opaque].reshape(-1)
+    glass = indices.reshape(-1, 3)[~np.asarray(opaque, dtype=bool)].reshape(-1)
 
     return GpuMesh(
         positions=ctx.buffer(positions.astype("f4").tobytes()),
@@ -216,6 +234,7 @@ def _upload_flat(
         index_count=len(indices),
         shadow_indices=ctx.buffer(shadow.astype("u4").tobytes()) if len(shadow) else None,
         closed=is_closed(faces),
+        glass_indices=ctx.buffer(glass.astype("u4").tobytes()) if len(glass) else None,
     )
 
 
@@ -263,6 +282,11 @@ class QuadBuilder:
         ids = [self._index(p) for p in points]
         self.faces += [(ids[0], ids[1], ids[2]), (ids[0], ids[2], ids[3])]
 
+    def new_solid(self) -> None:
+        """Start a separate solid: its corners are not shared with the quads
+        added before, so several closed pieces in one mesh stay closed."""
+        self._lookup = {}
+
     def box(self, low: Vec3, high: Vec3) -> None:
         x0, y0, z0 = low
         x1, y1, z1 = high
@@ -273,10 +297,14 @@ class QuadBuilder:
         self.quad([(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0)], (0, 0, -1))
         self.quad([(x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)], (0, 0, 1))
 
-    def upload(self, ctx: moderngl.Context, color: Vec3) -> GpuMesh:
+    def upload(self, ctx: moderngl.Context, color: Vec3, opaque: bool = True) -> GpuMesh:
+        """Upload every quad in one colour; ``opaque=False`` makes it glass
+        (drawn, but not a shadow caster)."""
         faces = np.array(self.faces, dtype=np.int64)
         colors = np.tile(np.asarray(color, dtype=np.float64), (len(faces), 1))
-        return _upload_flat(ctx, np.array(self.vertices), faces, colors)
+        return _upload_flat(
+            ctx, np.array(self.vertices), faces, colors, opaque=np.full(len(faces), opaque)
+        )
 
     def _index(self, point: np.ndarray) -> int:
         key = tuple(np.round(point, 6))
@@ -286,8 +314,12 @@ class QuadBuilder:
         return self._lookup[key]
 
 
-def _room_objects(ctx: moderngl.Context, room) -> List[SceneObject]:
-    """Floor slab + one closed block per wall (no door / window holes yet)."""
+def _room_objects(ctx: moderngl.Context, room, ceiling: bool) -> List[SceneObject]:
+    """Floor (and ceiling) slabs, one object per wall and the window glass.
+
+    Each wall is split into closed blocks around its doors and windows, so
+    light goes through the holes and every block stays a closed solid.
+    """
     objects: List[SceneObject] = []
     inner = room.vertex_array
     outer = room.outer_array
@@ -298,36 +330,115 @@ def _room_objects(ctx: moderngl.Context, room) -> List[SceneObject]:
     floor = QuadBuilder()
     floor.box((ox0, oy0, -FLOOR_THICKNESS), (ox1, oy1, 0.0))
     objects.append(SceneObject("floor", floor.upload(ctx, FLOOR_COLOR), glm.mat4(1.0)))
+    if ceiling:
+        top = QuadBuilder()
+        top.box((ox0, oy0, height), (ox1, oy1, height + FLOOR_THICKNESS))
+        objects.append(SceneObject("ceiling", top.upload(ctx, CEILING_COLOR), glm.mat4(1.0)))
 
+    glass = QuadBuilder()
     count = len(inner)
     for i in range(count):
         j = (i + 1) % count
-        a, b = inner[i], inner[j]
-        c, d = outer[i], outer[j]
         nx, ny = normals[i]
         wall = QuadBuilder()
-        wall.quad([(*a, 0), (*b, 0), (*b, height), (*a, height)], (nx, ny, 0))
-        wall.quad([(*c, 0), (*d, 0), (*d, height), (*c, height)], (-nx, -ny, 0))
-        wall.quad([(*a, height), (*b, height), (*d, height), (*c, height)], (0, 0, 1))
-        wall.quad([(*a, 0), (*b, 0), (*d, 0), (*c, 0)], (0, 0, -1))
-        # The mitred ends are shared with the neighbouring walls, so close
-        # this block on its own with the two end faces.
-        wall.quad([(*a, 0), (*c, 0), (*c, height), (*a, height)], _end_normal(a, b))
-        wall.quad([(*b, 0), (*d, 0), (*d, height), (*b, height)], _end_normal(b, a))
+        # Interior face a -> b; the outer face c -> d is "thickness" behind it.
+        across = (-nx * room.wall_thickness, -ny * room.wall_thickness)
+        _wall_blocks(
+            wall, glass, inner[i], inner[j], outer[i], outer[j], across,
+            room.openings_on(i), height,
+        )
         objects.append(
             SceneObject(
                 "wall {}".format(i),
                 wall.upload(ctx, WALL_COLOR),
                 glm.mat4(1.0),
                 wall_normal=(float(nx), float(ny)),
-                wall_point=(float(a[0]), float(a[1])),
+                wall_point=(float(inner[i][0]), float(inner[i][1])),
             )
+        )
+
+    for k, partition in enumerate(room.interior_walls):
+        right, left = partition.side(-1.0), partition.side(1.0)
+        nx, ny = partition.normal
+        across = (nx * partition.thickness, ny * partition.thickness)
+        wall = QuadBuilder()
+        _wall_blocks(
+            wall, glass, right.start, right.end, left.start, left.end, across,
+            partition.openings, height,
+        )
+        objects.append(
+            SceneObject("interior wall {}".format(k), wall.upload(ctx, WALL_COLOR), glm.mat4(1.0))
+        )
+
+    if glass.faces:
+        objects.append(
+            SceneObject("window glass", glass.upload(ctx, GLASS_COLOR, opaque=False), glm.mat4(1.0))
         )
     return objects
 
 
-def _end_normal(point, other) -> Vec3:
-    """Outward normal of a wall's end face: pointing away from the other end."""
-    direction = np.asarray(point, dtype=np.float64) - np.asarray(other, dtype=np.float64)
-    direction /= max(np.linalg.norm(direction), 1e-12)
-    return (float(direction[0]), float(direction[1]), 0.0)
+def _wall_blocks(
+    builder: QuadBuilder,
+    glass: QuadBuilder,
+    a, b, c, d,
+    across: Tuple[float, float],
+    openings: Sequence,
+    height: float,
+) -> None:
+    """Add one wall, cut around its openings, as closed blocks.
+
+    Args:
+        a, b: Ends of one face of the wall (the one the openings are
+            measured along).
+        c, d: Ends of the other face (they may differ from ``a``/``b`` +
+            ``across`` at mitred corners).
+        across: Vector from the first face to the second one.
+        openings: ``Opening`` objects of this wall (``start``/``end`` along
+            ``a`` -> ``b``, ``sill``/``top`` above the floor).
+    """
+    a, b, c, d = (np.asarray(p, dtype=np.float64) for p in (a, b, c, d))
+    length = float(np.linalg.norm(b - a))
+    if length < 1e-9:
+        return
+    along = (b - a) / length
+    across = np.asarray(across, dtype=np.float64)
+
+    def section(s: float):
+        """Both faces of the wall at distance ``s``: (first face, second face)."""
+        if s <= 1e-9:
+            return a, c
+        if s >= length - 1e-9:
+            return b, d
+        point = a + along * s
+        return point, point + across
+
+    def block(s0: float, s1: float, z0: float, z1: float) -> None:
+        if s1 - s0 < 1e-6 or z1 - z0 < 1e-6:
+            return
+        (p0, q0), (p1, q1) = section(s0), section(s1)
+        builder.new_solid()
+        out_first = (*(-across), 0.0)      # away from the second face
+        out_second = (*across, 0.0)
+        builder.quad([(*p0, z0), (*p1, z0), (*p1, z1), (*p0, z1)], out_first)
+        builder.quad([(*q0, z0), (*q1, z0), (*q1, z1), (*q0, z1)], out_second)
+        builder.quad([(*p0, z0), (*q0, z0), (*q0, z1), (*p0, z1)], (*(-along), 0.0))
+        builder.quad([(*p1, z0), (*q1, z0), (*q1, z1), (*p1, z1)], (*along, 0.0))
+        builder.quad([(*p0, z0), (*p1, z0), (*q1, z0), (*q0, z0)], (0.0, 0.0, -1.0))
+        builder.quad([(*p0, z1), (*p1, z1), (*q1, z1), (*q0, z1)], (0.0, 0.0, 1.0))
+
+    cursor = 0.0
+    for opening in sorted(openings, key=lambda o: o.start):
+        start = min(max(opening.start, cursor), length)
+        end = min(max(opening.end, start), length)
+        sill = min(max(opening.sill, 0.0), height)
+        top = min(max(opening.top, sill), height)
+        block(cursor, start, 0.0, height)     # solid wall before the hole
+        block(start, end, 0.0, sill)          # under a window
+        block(start, end, top, height)        # above the hole (lintel)
+        if opening.kind != "door" and top - sill > 1e-6 and end - start > 1e-6:
+            # The pane, half-way through the wall: drawn, casts no shadow.
+            p0 = a + along * start + across / 2
+            p1 = a + along * end + across / 2
+            glass.quad([(*p0, sill), (*p1, sill), (*p1, top), (*p0, top)], (*(-across), 0.0))
+        cursor = max(cursor, end)
+    block(cursor, length, 0.0, height)

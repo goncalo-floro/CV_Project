@@ -179,6 +179,28 @@ o resultado da anterior).
 Módulo `src/rendering/shadows/`: shadow maps para spots (perspetiva) e luzes pontuais
 (atlas 3×2), com PCF. Não depende de pygame nem da UI: recebe um `moderngl.Context`.
 
+### Na aplicação (pipeline da primeira pessoa)
+
+As sombras já estão na pipeline (`rendering/pipeline.py`):
+
+1. **Shadow maps** (`rendering/shadow_pass.py`): constrói a sala e a mobília na GPU a
+   partir do `Frame` (`GpuScene`, com paredes interiores, portas e janelas) e mantém um
+   shadow map por luminária, refeito só quando algo muda.
+2. **Luz direta (provisória)** (`rendering/direct_light_pass.py`): enquanto não houver
+   G-buffer e PBR, desenha a sala iluminada pelas luminárias, com as sombras. Desligar a
+   fase "Shadow maps" no painel tira as sombras. Quando o PBR devolver uma imagem, esta
+   fase deixa-a passar e pode ser apagada.
+
+**O que falta:** luminárias na cena. As duas fases leem `frame.lights` (lista de
+`shadows.SpotLight` / `shadows.PointLight`); enquanto não existir, não fazem nada e a
+aplicação mostra a pré-visualização de sempre. Basta acrescentar ao `Frame`:
+
+```python
+lights: Sequence[Any] = ()   # SpotLight / PointLight da cena
+```
+
+e passá-las em `application.py` quando a cena tiver candeeiros.
+
 ### Do lado Python
 
 ```python

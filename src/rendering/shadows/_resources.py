@@ -21,3 +21,9 @@ def glsl_library() -> str:
     right after its own ``#version`` line. The text itself has no #version.
     """
     return load_shader("shadow_sampling.glsl")
+
+
+def glsl_system_library() -> str:
+    """The library for shaders fed by ShadowSystem.bind(): glsl_library() plus
+    its uniforms, spot_visibility() and point_visibility()."""
+    return glsl_library() + "\n" + load_shader("shadow_system.glsl")

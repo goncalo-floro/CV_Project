@@ -155,3 +155,53 @@ Em cada frame corre a pipeline de [src/rendering/pipeline.py](src/rendering/pipe
 com Pygame. O painel à direita lista as fases e o estado de cada uma; clicar
 numa fase liga-a ou desliga-a (uma fase desligada é saltada e a seguinte recebe
 o resultado da anterior).
+
+## Sombras
+
+Módulo `src/rendering/shadows/`: shadow maps para spots (perspetiva) e luzes pontuais
+(atlas 3×2), com PCF. Não depende de pygame nem da UI: recebe um `moderngl.Context`.
+
+### Do lado Python
+
+```python
+from rendering import shadows
+from rendering.gpu_scene import GpuScene
+
+gpu_scene = GpuScene(ctx, room)
+system = shadows.ShadowSystem(ctx)          # ou ShadowMapPass(ctx) na pipeline
+
+lights = [
+    shadows.SpotLight(position=glm.vec3(2, 1.5, 2.6), direction=glm.vec3(0, 0, -1)),
+    shadows.PointLight(position=glm.vec3(3, 2, 1.5)),
+]
+
+# em cada frame (só redesenha o que mudou)
+gpu_scene.sync_furniture(layout.items)
+system.update(lights, gpu_scene.shadow_casters(), gpu_scene.version)
+
+# antes de desenhar com o shader de iluminação
+ctx.screen.use()
+system.bind(program, pcf_radius=1)
+slot = system.slot_of(0)                    # enviar ao shader, por luz (-1 = sem sombra)
+```
+
+### Do lado do shader (GLSL 330)
+
+```python
+fragment_source = "#version 330 core\n" + shadows.glsl_system_library() + my_shader_body
+```
+
+```glsl
+float visibility = spot_visibility(slot, world_pos, normal);    // luzes SpotLight
+float visibility = point_visibility(slot, world_pos, normal);   // luzes PointLight
+// visibility está entre 0 e 1 e multiplica apenas a luz DIRETA dessa luminária
+```
+
+### Regras
+
+- Até **4 spots** e **2 pontuais** com sombra; as restantes iluminam sem sombra.
+- Unidades de textura **8 a 13** ficam reservadas para os shadow maps.
+- Mundo em metros, Z para cima; `normal` e `world_pos` em coordenadas do mundo.
+- Objetos próprios: basta cumprirem `shadows.ShadowCaster` (`positions`, `indices`,
+  `model`). Se mudarem, o número passado em `casters_version` tem de mudar.
+- Matrizes enviadas à mão para o GLSL: usar `m.to_bytes()`, nunca `bytes(m)`.

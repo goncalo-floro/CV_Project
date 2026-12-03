@@ -8,7 +8,7 @@ Rules of this package (see docs/sombras/00_teoria.md, section 9):
   - geometry comes in through the :class:`ShadowCaster` contract.
 """
 
-from ._resources import glsl_library
+from ._resources import glsl_library, glsl_system_library
 from .casters import ShadowCaster
 from .lights import (
     SHADOW_NEAR_M,
@@ -26,6 +26,7 @@ from .lights import (
 from .point_shadow_map import PointShadowMap
 
 from .shadow_map import SpotShadowMap
+from .system import MAX_POINT_SHADOWS, MAX_SPOT_SHADOWS, ShadowSystem, shadow_key
 
 __all__ = [
     "SHADOW_NEAR_M",
@@ -43,4 +44,9 @@ __all__ = [
     "cube_face_view_projections",
     "point_face_fov",
     "point_texel_size",
+    "MAX_POINT_SHADOWS",
+    "MAX_SPOT_SHADOWS",
+    "ShadowSystem",
+    "shadow_key",
+    "glsl_system_library",
 ]

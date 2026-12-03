@@ -1,0 +1,299 @@
+"""Luminaires: lights the user places in the room, separate from furniture.
+
+A light is a point (no 3D model yet) with photometric data: luminous flux
+in lumens, colour temperature in Kelvin and, for spots, the cone angles.
+It can be placed in three ways (its *mount*):
+
+* ``ceiling``: just under the ceiling, wherever the furniture is;
+* ``floor``: a point at some height above the floor (a floor lamp), with a
+  small foot on the floor that furniture and the person cannot cover;
+* ``furniture``: attached to a piece of furniture (its *host*): a table
+  lamp on a table. Its position is kept in the host's own frame, so it
+  follows the piece when it is moved or rotated, and goes away with it.
+
+The light is not part of the furniture model on purpose: any light can be
+put on any piece. Later, a lamp model from the catalogue will simply
+create a light attached to itself at its bulb (a "socket").
+
+The cards of the sidebar (:class:`LightPreset`) are listed in
+``models/luminaires.json``.
+
+World convention: metres, Z up, floor at z = 0.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from math import cos, log, sin
+from pathlib import Path
+from typing import TYPE_CHECKING, List, Optional, Tuple
+
+from .catalog import MODELS_DIR, CatalogError
+
+if TYPE_CHECKING:
+    from .furniture import PlacedFurniture
+
+
+LUMINAIRES_PATH = MODELS_DIR / "luminaires.json"
+
+SPOT = "spot"  # a cone pointing down
+POINT = "point"  # light in every direction
+CEILING = "ceiling"
+FLOOR = "floor"
+FURNITURE = "furniture"  # attached to a piece of furniture (its host)
+
+CEILING_GAP = 0.02  # metres between the ceiling and a ceiling light
+FOOT_RADIUS = 0.15  # metres: the floor a floor lamp takes up
+MARKER_HALF = 0.08  # half the size of the box used to pick a light
+
+# (minimum, maximum, step) of what the user can change with the +/- buttons.
+FLUX_LIMITS = (50.0, 5000.0, 100.0)  # lumens
+KELVIN_LIMITS = (2200.0, 6500.0, 250.0)  # warm white .. cool daylight
+FLOOR_HEIGHT_LIMITS = (0.3, 2.4, 0.1)  # metres above the floor
+FURNITURE_HEIGHT_LIMITS = (0.1, 1.0, 0.1)  # metres above the host's top
+DEFAULT_FURNITURE_HEIGHT = 0.4
+
+FLUX, KELVIN, HEIGHT = "flux", "kelvin", "height"  # names for PlacedLight.adjust
+
+
+@dataclass(frozen=True)
+class LightPreset:
+    """One card of the sidebar: a kind of light with its default values.
+
+    Attributes:
+        id: Unique identifier.
+        name: Name shown in the sidebar (Portuguese).
+        kind: :data:`SPOT` or :data:`POINT`.
+        mount: :data:`CEILING` or :data:`FLOOR` (a floor light dropped on a
+            piece of furniture is attached to it instead).
+        flux_lm: Luminous flux, lumens.
+        kelvin: Colour temperature.
+        inner_angle_deg, outer_angle_deg: Spot cone half-angles (fully lit
+            core, edge of the light).
+        height_m: Height above the floor of a floor light.
+        furniture_height_m: Height above a host's top when attached.
+    """
+
+    id: str
+    name: str
+    kind: str
+    mount: str
+    flux_lm: float
+    kelvin: float
+    inner_angle_deg: float = 25.0
+    outer_angle_deg: float = 40.0
+    height_m: float = 1.5
+    furniture_height_m: float = DEFAULT_FURNITURE_HEIGHT
+
+    def __post_init__(self) -> None:
+        if self.kind not in (SPOT, POINT):
+            raise ValueError("tipo '{}' desconhecido (spot ou point)".format(self.kind))
+        if self.mount not in (CEILING, FLOOR):
+            raise ValueError("montagem '{}' desconhecida (ceiling ou floor)".format(self.mount))
+        if not FLUX_LIMITS[0] <= self.flux_lm <= FLUX_LIMITS[1]:
+            raise ValueError("fluxo fora de {:.0f}..{:.0f} lm".format(*FLUX_LIMITS[:2]))
+        if not KELVIN_LIMITS[0] <= self.kelvin <= KELVIN_LIMITS[1]:
+            raise ValueError("temperatura fora de {:.0f}..{:.0f} K".format(*KELVIN_LIMITS[:2]))
+        if self.kind == SPOT and not 0 < self.inner_angle_deg <= self.outer_angle_deg < 90:
+            raise ValueError("ângulos do spot inválidos (0 < interior <= exterior < 90)")
+        if not FLOOR_HEIGHT_LIMITS[0] <= self.height_m <= FLOOR_HEIGHT_LIMITS[1]:
+            raise ValueError("altura fora de {}..{} m".format(*FLOOR_HEIGHT_LIMITS[:2]))
+
+
+@dataclass(eq=False)
+class PlacedLight:
+    """One light in the room.
+
+    ``x``, ``y`` and ``height_m`` mean different things per mount, so use
+    :attr:`position` for the light's place in the world:
+
+    * ceiling / floor: ``x``, ``y`` on the floor, ``height_m`` above it;
+    * furniture: ``x``, ``y`` in the host's frame (its centre, unrotated),
+      ``height_m`` above the host's top.
+
+    Build it with :meth:`on_ceiling`, :meth:`on_floor` or :meth:`on_furniture`.
+    """
+
+    preset: LightPreset
+    mount: str
+    x: float
+    y: float
+    height_m: float
+    flux_lm: float
+    kelvin: float
+    host: Optional["PlacedFurniture"] = field(default=None, repr=False)
+
+    # --- Construction ------------------------------------------------------
+
+    @classmethod
+    def on_ceiling(
+        cls, preset: LightPreset, x: float, y: float, ceiling_height: float
+    ) -> "PlacedLight":
+        """Under the ceiling (``ceiling_height`` = the room's wall height)."""
+        return cls(
+            preset, CEILING, x, y, ceiling_height - CEILING_GAP, preset.flux_lm, preset.kelvin
+        )
+
+    @classmethod
+    def on_floor(cls, preset: LightPreset, x: float, y: float) -> "PlacedLight":
+        """Standing on the floor, ``preset.height_m`` high."""
+        return cls(preset, FLOOR, x, y, preset.height_m, preset.flux_lm, preset.kelvin)
+
+    @classmethod
+    def on_furniture(
+        cls, preset: LightPreset, host: "PlacedFurniture", x: float, y: float
+    ) -> "PlacedLight":
+        """Attached to ``host`` above the world point ``(x, y)``."""
+        local_x, local_y = _to_local(host, x, y)
+        return cls(
+            preset,
+            FURNITURE,
+            local_x,
+            local_y,
+            preset.furniture_height_m,
+            preset.flux_lm,
+            preset.kelvin,
+            host,
+        )
+
+    # --- Where it is -------------------------------------------------------
+
+    @property
+    def kind(self) -> str:
+        return self.preset.kind
+
+    @property
+    def inner_angle_deg(self) -> float:
+        return self.preset.inner_angle_deg
+
+    @property
+    def outer_angle_deg(self) -> float:
+        return self.preset.outer_angle_deg
+
+    @property
+    def position(self) -> Tuple[float, float, float]:
+        """Where the light is in the world, in metres.
+
+        Attached lights: rotate the local point with the host and move it
+        to the host's place (the same transform as the host's vertices,
+        ``PlacedFurniture.world_vertices``), on top of the host."""
+        if self.host is None:
+            return (self.x, self.y, self.height_m)
+        host = self.host
+        c, s = cos(host.rotation), sin(host.rotation)
+        return (
+            host.x + c * self.x - s * self.y,
+            host.y + s * self.x + c * self.y,
+            host.model.size[2] + self.height_m,
+        )
+
+    @property
+    def floor_point(self) -> Tuple[float, float, float]:
+        """What the light stands on: the floor under it, or the host's top."""
+        x, y, _ = self.position
+        base = self.host.model.size[2] if self.host is not None else 0.0
+        return (x, y, base)
+
+    def box_corners(self) -> List[Tuple[float, float, float]]:
+        """A small box around the light (bottom 4 corners, then top 4), the
+        same shape ``PlacedFurniture.box_corners`` gives, so the editor
+        picks and highlights lights like furniture."""
+        x, y, z = self.position
+        h = MARKER_HALF
+        ring = [(x - h, y - h), (x + h, y - h), (x + h, y + h), (x - h, y + h)]
+        return [(px, py, z - h) for px, py in ring] + [(px, py, z + h) for px, py in ring]
+
+    # --- Editing -----------------------------------------------------------
+
+    def adjust(self, what: str, steps: int) -> bool:
+        """Change :data:`FLUX`, :data:`KELVIN` or :data:`HEIGHT` by ``steps``
+        steps, within the limits. Ceiling lights have no height to change.
+        Returns whether the value changed."""
+        if what == FLUX:
+            limits, attribute = FLUX_LIMITS, "flux_lm"
+        elif what == KELVIN:
+            limits, attribute = KELVIN_LIMITS, "kelvin"
+        elif what == HEIGHT and self.mount == FLOOR:
+            limits, attribute = FLOOR_HEIGHT_LIMITS, "height_m"
+        elif what == HEIGHT and self.mount == FURNITURE:
+            limits, attribute = FURNITURE_HEIGHT_LIMITS, "height_m"
+        else:
+            return False
+        low, high, step = limits
+        old = getattr(self, attribute)
+        new = round(min(max(old + steps * step, low), high), 6)
+        setattr(self, attribute, new)
+        return new != old
+
+
+def _to_local(host: "PlacedFurniture", x: float, y: float) -> Tuple[float, float]:
+    """World floor point -> the host's frame (undo its move, then its rotation)."""
+    dx, dy = x - host.x, y - host.y
+    c, s = cos(host.rotation), sin(host.rotation)
+    return (c * dx + s * dy, -s * dx + c * dy)
+
+
+def load_light_presets(path: Path = LUMINAIRES_PATH) -> Tuple[List[LightPreset], List[str]]:
+    """Read the sidebar's light cards.
+
+    An invalid entry is skipped and explained in the returned warnings.
+
+    Raises:
+        CatalogError: If the file itself is missing or not valid JSON.
+    """
+    try:
+        entries = json.loads(path.read_text(encoding="utf-8"))["items"]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise CatalogError(
+            "Não foi possível ler as luminárias {}: {}".format(path.name, error)
+        ) from error
+
+    presets: List[LightPreset] = []
+    warnings: List[str] = []
+    for entry in entries:
+        name = entry.get("name") or entry.get("id") or "?"
+        try:
+            presets.append(
+                LightPreset(
+                    id=str(entry.get("id", name)),
+                    name=str(name),
+                    **{
+                        key: entry[key]
+                        for key in (
+                            "kind",
+                            "mount",
+                            "flux_lm",
+                            "kelvin",
+                            "inner_angle_deg",
+                            "outer_angle_deg",
+                            "height_m",
+                            "furniture_height_m",
+                        )
+                        if key in entry
+                    },
+                )
+            )
+        except (TypeError, ValueError) as error:
+            warnings.append("Luminária '{}' ignorada: {}".format(name, error))
+    return presets, warnings
+
+
+def light_color(kelvin: float) -> Tuple[float, float, float]:
+    """Approximate linear RGB of a colour temperature, brightest channel = 1.
+
+    Curve fit of black-body colours (T. Helland), good from 1000 to 40000 K;
+    enough for the editor's markers and the provisional image."""
+    t = min(max(kelvin, 1000.0), 40000.0) / 100.0
+    if t <= 66:
+        r = 255.0
+        g = 99.4708025861 * log(t) - 161.1195681661
+        b = 0.0 if t <= 19 else 138.5177312231 * log(t - 10) - 305.0447927307
+    else:
+        r = 329.698727446 * (t - 60) ** -0.1332047592
+        g = 288.1221695283 * (t - 60) ** -0.0755148492
+        b = 255.0
+    srgb = [min(max(c, 0.0), 255.0) / 255.0 for c in (r, g, b)]
+    linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in srgb]
+    peak = max(linear) or 1.0
+    return (linear[0] / peak, linear[1] / peak, linear[2] / peak)

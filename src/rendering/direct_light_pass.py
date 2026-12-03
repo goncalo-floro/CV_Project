@@ -11,7 +11,7 @@ sandbox. The shadow visibility multiplies the direct light only; a constant
 ambient term stands for the light bounced around the room.
 """
 
-from math import cos, log, pi, radians
+from math import cos, pi, radians
 from typing import Any, Dict, Optional, Sequence, Tuple
 
 import moderngl
@@ -21,6 +21,11 @@ from .gpu_scene import GpuMesh
 from .pipeline import RenderPass
 from .shadow_pass import ShadowMapPass
 from .shadows import glsl_system_library
+
+if __package__ and __package__.startswith("src."):
+    from ..scene.luminaires import light_color
+else:
+    from scene.luminaires import light_color
 
 MAX_LIGHTS = 8  # luminaires lit by this pass (the first ones in frame.lights)
 AMBIENT_LX = 6.0
@@ -233,7 +238,7 @@ class DirectLightPreviewPass(RenderPass):
                     inner,
                     outer,
                     intensity,
-                    kelvin_to_rgb(light.kelvin),
+                    light_color(light.kelvin),
                 )
             )
         program["u_light_count"].value = len(rows)
@@ -269,26 +274,6 @@ class DirectLightPreviewPass(RenderPass):
             self._vaos[key] = vao
         self.program["u_model"].write(obj.model)
         vao.render(moderngl.TRIANGLES)
-
-
-def kelvin_to_rgb(kelvin: float) -> Tuple[float, float, float]:
-    """Approximate linear RGB of a colour temperature, brightest channel = 1.
-
-    Curve fit of black-body colours (T. Helland), good from 1000 to 40000 K;
-    enough for a preview. The PBR pass may use a better model."""
-    t = min(max(kelvin, 1000.0), 40000.0) / 100.0
-    if t <= 66:
-        r = 255.0
-        g = 99.4708025861 * log(t) - 161.1195681661
-        b = 0.0 if t <= 19 else 138.5177312231 * log(t - 10) - 305.0447927307
-    else:
-        r = 329.698727446 * (t - 60) ** -0.1332047592
-        g = 288.1221695283 * (t - 60) ** -0.0755148492
-        b = 255.0
-    srgb = [min(max(c, 0.0), 255.0) / 255.0 for c in (r, g, b)]
-    linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in srgb]
-    peak = max(linear) or 1.0
-    return tuple(c / peak for c in linear)
 
 
 def _column_major(matrix: np.ndarray) -> bytes:

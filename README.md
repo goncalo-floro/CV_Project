@@ -4,9 +4,10 @@ Simulador de interiores com medidas reais, entrada de divisões e planeamento de
 
 ## Como correr
 
-Requer Python 3. Dependências (`requirements.txt`): Pygame (janela), NumPy e
-PyGLM (matemática vetorial e matrizes), ezdxf (leitura de DXF do AutoCAD),
-Trimesh (modelos glTF) e Pillow (texturas).
+Requer Python 3 e uma placa gráfica com OpenGL 3.3. Dependências
+(`requirements.txt`): Pygame (janela, eventos e interface 2D), ModernGL
+(desenho 3D na GPU), NumPy e PyGLM (matemática vetorial e matrizes), ezdxf
+(leitura de DXF do AutoCAD), Trimesh (modelos glTF) e Pillow (texturas).
 
 **Windows (PowerShell):**
 
@@ -39,7 +40,7 @@ CV_Project/
 │   ├── room_input/
 │   │   ├── dxf.py        # Leitura DXF (ezdxf) e conversão para metros
 │   │   ├── geometry.py   # Ordenação e validação das paredes e aberturas
-│   │   ├── models.py     # Wall, Opening e RoomPlan
+│   │   ├── models.py     # Wall, InteriorWall, Opening e RoomPlan
 │   │   └── errors.py     # Erros de importação
 │   ├── scene/
 │   │   ├── catalog.py    # Leitura do catálogo e dos modelos glTF (Trimesh)
@@ -52,9 +53,10 @@ CV_Project/
 │       ├── file_dialog.py      # Seletor de ficheiros
 │       ├── first_person.py     # Câmara em primeira pessoa, andar e colisões
 │       ├── furniture_editor.py # Colocar, selecionar, mover, rodar e apagar móveis
+│       ├── gl_view.py          # Desenho 3D com ModernGL (sala, móveis, interface)
 │       ├── main_window.py      # Janela e controlos
 │       ├── pipeline_panel.py   # Painel com as fases da pipeline
-│       ├── room_view.py        # Desenho da sala e dos móveis (vista de cima e 1.ª pessoa)
+│       ├── room_view.py        # Geometria da sala (faces, aberturas) e seleção com o rato
 │       └── sidebar.py          # Barra lateral com o catálogo
 ├── requirements.txt
 ├── CREDITS.md      # Autores e licenças dos modelos/texturas externos
@@ -87,6 +89,7 @@ rotação de +90° em torno de X.
 | Layer     | Conteúdo | Elevação (código 30) | Espessura (código 39) |
 |-----------|----------|----------------------|-----------------------|
 | `WALLS`   | Contorno fechado do chão (uma polilinha fechada ou linhas soltas; qualquer polígono simples) | cota do chão | pé-direito (omissão: 2.70 m) |
+| `INTERIOR_WALLS` | Opcional: paredes interiores (divisórias), um troço por parede reta, desenhado pelo **eixo** da parede | — | — |
 | `WINDOWS` | Um troço por janela, desenhado sobre a parede | altura do peitoril | altura da janela |
 | `DOORS`   | Um troço por porta, desenhado sobre a parede | altura da soleira | altura da porta |
 
@@ -95,6 +98,17 @@ dimensões são as do espaço útil); a espessura cresce para fora, com cantos e
 esquadria. A espessura lê-se da variável de cabeçalho `$USERR1` (comando
 `USERR1` do AutoCAD, nas unidades do desenho); se não existir ou for 0, usa-se
 0.20 m. Também pode ser forçada com `load_dxf(..., wall_thickness=0.15)`.
+
+As paredes de `INTERIOR_WALLS` dividem o piso em divisões: têm a altura das
+paredes exteriores e metade da espessura para cada lado do eixo. A espessura
+é a largura constante da polilinha (código 43, ou seja, a polilinha desenhada
+tão larga como a parede); em `LINE` e polilinhas sem largura vem de `$USERR2`
+(nas unidades do desenho) ou, se não existir, 0.10 m. Uma parede interior pode
+acabar dentro de uma parede exterior (é cortada pela face interior), mas não
+pode atravessá-la. As portas e janelas desenhadas sobre o eixo de uma parede
+interior (dentro da sua espessura) ficam nessa parede. Na vista de cima, as
+paredes interiores são cortadas a 0.30 m junto com as exteriores (`C`); a
+pessoa só as atravessa pelas portas e os móveis não podem ficar em cima delas.
 
 Linhas de portas/janelas desenhadas no chão sem espessura usam os valores
 por omissão: portas 0.00–2.10 m, janelas 0.90–2.10 m. Cada abertura tem de
@@ -144,7 +158,9 @@ O botão **Primeira pessoa** põe-nos nessa posição, à altura dos olhos
 | Ação | Como |
 |------|------|
 | Andar | `W` `A` `S` `D` ou setas (`Shift` para correr) |
-| Olhar à volta | Arrastar o rato na vista |
+| Olhar à volta | Mexer o rato (fica preso à janela) |
+| Soltar o rato | `Esc` (para usar os botões e o painel da pipeline) |
+| Prender o rato outra vez | Clicar na vista |
 
 O corpo é um círculo de 25 cm de raio: não atravessa paredes nem móveis e
 desliza ao longo deles.
@@ -152,7 +168,9 @@ desliza ao longo deles.
 Em cada frame corre a pipeline de [src/rendering/pipeline.py](src/rendering/pipeline.py)
 (Shadow maps → G-buffer → PBR shading → Lux map). Por agora as fases são
 *placeholders*: não produzem imagem, e a vista mostra a pré-visualização feita
-com Pygame. O painel à direita lista as fases e o estado de cada uma; clicar
+com ModernGL ([src/ui/gl_view.py](src/ui/gl_view.py)). A janela é uma janela
+OpenGL e cada fase recebe o contexto ModernGL em `Frame.context`; quando a
+última fase devolver uma `moderngl.Texture`, é essa imagem que aparece na vista. O painel à direita lista as fases e o estado de cada uma; clicar
 numa fase liga-a ou desliga-a (uma fase desligada é saltada e a seguinte recebe
 o resultado da anterior).
 

@@ -9,16 +9,20 @@ turns them into a consistent :class:`RoomPlan`:
    (:func:`_order_walls`);
 3. rejects outlines that fold back or cross themselves
    (:func:`_check_simple_outline`);
-4. finds the wall under each opening and converts its end points into
-   distances along that wall (:func:`_place_opening`);
-5. drops openings that overlap each other or run into a corner.
+4. keeps the interior walls (partitions) that stand inside the outline
+   and trims the ends that run into an outer wall
+   (:func:`_fit_interior_wall`);
+5. finds the wall under each opening (an outer wall or, failing that, an
+   interior one) and converts its end points into distances along that
+   wall (:func:`_place_opening`);
+6. drops openings that overlap each other or run into a corner.
 
 All 2D vector maths uses PyGLM (``glm.dvec2`` = double-precision 2D vector).
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import isfinite
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 import glm
 
@@ -27,6 +31,7 @@ from .models import (
     DEFAULT_WALL_HEIGHT,
     DEFAULT_WALL_THICKNESS,
     DOOR,
+    InteriorWall,
     Opening,
     Point,
     RoomPlan,
@@ -63,8 +68,14 @@ def build_room_plan(
     wall_height: float = DEFAULT_WALL_HEIGHT,
     wall_thickness: float = DEFAULT_WALL_THICKNESS,
     warnings: Sequence[str] = (),
+    interior_walls: Sequence[InteriorWall] = (),
 ) -> RoomPlan:
     """Validate the outline and place the openings on it.
+
+    ``interior_walls`` are the partitions (centre line + thickness, no
+    openings yet); the ones that do not stand inside the outline are
+    dropped with a warning, and doors / windows that are not on an outer
+    wall are looked for on them.
 
     Problems that leave no usable room (no closed outline, invalid height)
     raise :class:`RoomInputError`. Problems with single elements (an opening
@@ -103,22 +114,135 @@ def build_room_plan(
     if not isfinite(outline.area_m2) or outline.area_m2 <= _DISTANCE_TOLERANCE**2:
         raise RoomInputError("The wall outline must enclose a non-zero area.")
 
-    placed = []
-    for draft in openings:
+    partitions = []
+    for wall in interior_walls:
         try:
-            placed.append(_place_opening(draft, ordered_walls, wall_height))
+            partitions.append(
+                _fit_interior_wall(wall, ordered_walls, wall_thickness)
+            )
         except RoomInputError as problem:
             collected.append("{} It was ignored.".format(problem))
+
+    placed = []  # openings of the outer walls
+    inside: List[Opening] = []  # openings of the interior walls
+    for draft in openings:
+        try:
+            opening, interior = _place_opening(
+                draft, ordered_walls, partitions, wall_height
+            )
+        except RoomInputError as problem:
+            collected.append("{} It was ignored.".format(problem))
+            continue
+        (inside if interior else placed).append(opening)
     placed = _drop_overlaps(placed, collected)
     placed = _drop_corner_clashes(outline, placed, collected)
     placed.sort(key=lambda opening: (opening.wall_index, opening.start))
+    inside = _drop_overlaps(inside, collected, "interior wall")
+    partitions = [
+        replace(
+            wall,
+            openings=tuple(
+                sorted(
+                    (o for o in inside if o.wall_index == index),
+                    key=lambda o: o.start,
+                )
+            ),
+        )
+        for index, wall in enumerate(partitions)
+    ]
     return RoomPlan(
         tuple(ordered_walls),
         tuple(placed),
         wall_height,
         wall_thickness,
         tuple(collected),
+        tuple(partitions),
     )
+
+
+def _fit_interior_wall(
+    wall: InteriorWall, outline: List[Wall], outer_thickness: float
+) -> InteriorWall:
+    """Check a partition and trim it to the floor outline.
+
+    A partition usually ends on an outer wall, and in CAD its line often
+    runs a little into that wall. An end that pokes out of the outline by
+    at most the outer wall thickness is cut back to the outline; a
+    partition that crosses the outline anywhere else, has no size or is
+    not inside the room is rejected.
+
+    Returns the (possibly trimmed) wall, without openings.
+
+    Raises:
+        RoomInputError: If the partition cannot be used.
+    """
+    where = "from ({:.2f}, {:.2f}) to ({:.2f}, {:.2f}) m".format(
+        wall.start[0], wall.start[1], wall.end[0], wall.end[1]
+    )
+    if not isfinite(wall.thickness) or wall.thickness <= _DISTANCE_TOLERANCE:
+        raise RoomInputError("Interior wall {} has no thickness.".format(where))
+    if _points_equal(wall.start, wall.end):
+        raise RoomInputError("Interior wall {} has no length.".format(where))
+
+    length = wall.length
+    reach = outer_thickness + _OPENING_TOLERANCE  # how far an end may poke out
+    first, last = 0.0, length  # part of the centre line that is kept
+    centre = Wall(wall.start, wall.end)
+    for edge in outline:
+        crossing = _crossing_distance(centre, edge)
+        if crossing is None:
+            continue
+        if crossing <= reach:
+            first = max(first, crossing)
+        elif length - crossing <= reach:
+            last = min(last, crossing)
+        else:
+            raise RoomInputError(
+                "Interior wall {} goes through an outer wall.".format(where)
+            )
+    if last - first <= _DISTANCE_TOLERANCE:
+        raise RoomInputError("Interior wall {} is outside the room.".format(where))
+    middle = wall.point_at((first + last) / 2)
+    if not _point_in_outline(middle, outline):
+        raise RoomInputError("Interior wall {} is outside the room.".format(where))
+    return replace(
+        wall, start=wall.point_at(first), end=wall.point_at(last), openings=()
+    )
+
+
+def _crossing_distance(segment: Wall, edge: Wall) -> Optional[float]:
+    """Where ``segment`` properly crosses ``edge``, as a distance from the
+    segment's start; ``None`` if they do not cross (touching does not count)."""
+    if not _segments_cross(segment, edge):
+        return None
+    start = glm.dvec2(segment.start)
+    direction = glm.dvec2(segment.end) - start
+    other = glm.dvec2(edge.end) - glm.dvec2(edge.start)
+    # start + t * direction lies on the edge line: solve with cross products.
+    t = _cross(glm.dvec2(edge.start) - start, other) / _cross(direction, other)
+    return t * glm.length(direction)
+
+
+def _point_in_outline(point: Point, outline: List[Wall]) -> bool:
+    """Even-odd ray casting test against the closed outline."""
+    x, y = point
+    inside = False
+    for wall in outline:
+        (x1, y1), (x2, y2) = wall.start, wall.end
+        if (y1 > y) != (y2 > y):
+            if x1 + (y - y1) * (x2 - x1) / (y2 - y1) > x:
+                inside = not inside
+    return inside
+
+
+def _segments_cross(first: Wall, second: Wall) -> bool:
+    """True if two segments properly cross (each one's ends strictly on
+    opposite sides of the other); touching does not count."""
+    d1 = _orientation(second.start, second.end, first.start)
+    d2 = _orientation(second.start, second.end, first.end)
+    d3 = _orientation(first.start, first.end, second.start)
+    d4 = _orientation(first.start, first.end, second.end)
+    return d1 * d2 < 0 and d3 * d4 < 0
 
 
 def _order_walls(walls: List[Wall]) -> List[Wall]:
@@ -205,14 +329,22 @@ def _check_simple_outline(walls: List[Wall]) -> None:
 
 
 def _place_opening(
-    draft: OpeningDraft, walls: List[Wall], wall_height: float
-) -> Opening:
+    draft: OpeningDraft,
+    walls: List[Wall],
+    interior_walls: Sequence[InteriorWall],
+    wall_height: float,
+) -> Tuple[Opening, bool]:
     """Find the wall that holds ``draft`` and convert it into an :class:`Opening`.
 
     Its two end points must both lie on the same wall (within
     :data:`_OPENING_TOLERANCE`); they are converted into distances along
-    that wall. Small errors (a sill a few millimetres below the floor, a
-    top slightly above the ceiling) are clamped instead of rejected.
+    that wall. The outer walls are tried first; then the interior walls,
+    where the points may be anywhere across the wall's thickness. Small
+    errors (a sill a few millimetres below the floor, a top slightly above
+    the ceiling) are clamped instead of rejected.
+
+    Returns the opening and whether it is on an interior wall (then its
+    ``wall_index`` is an index into ``interior_walls``).
 
     Raises:
         RoomInputError: If the opening has no height or width, is outside
@@ -234,9 +366,19 @@ def _place_opening(
         )
 
     # The first wall that contains both end points is the one.
-    for index, wall in enumerate(walls):
-        first = _distance_along(wall, draft.start)
-        second = _distance_along(wall, draft.end)
+    candidates: List[Tuple[Union[Wall, InteriorWall], float, bool]] = [
+        (wall, _OPENING_TOLERANCE, False) for wall in walls
+    ]
+    candidates += [
+        (wall, wall.thickness / 2 + _OPENING_TOLERANCE, True)
+        for wall in interior_walls
+    ]
+    index_of = {False: 0, True: 0}  # next index within each kind of wall
+    for wall, across, interior in candidates:
+        index = index_of[interior]
+        index_of[interior] += 1
+        first = _distance_along(wall, draft.start, across)
+        second = _distance_along(wall, draft.end, across)
         if first is None or second is None:
             continue
         # The segment may have been drawn in either direction.
@@ -244,7 +386,7 @@ def _place_opening(
         if end - start <= _OPENING_TOLERANCE:
             raise RoomInputError("{} {} has no width.".format(label, where))
         sill = max(0.0, draft.sill)  # clamp tiny negative sills to the floor
-        return Opening(
+        opening = Opening(
             kind=draft.kind,
             wall_index=index,
             start=start,
@@ -252,13 +394,16 @@ def _place_opening(
             sill=sill,
             height=min(draft.height, wall_height - sill),  # stop at the ceiling
         )
+        return opening, interior
 
     raise RoomInputError(
         "{} {} does not lie along a single wall.".format(label, where)
     )
 
 
-def _drop_overlaps(openings: List[Opening], warnings: List[str]) -> List[Opening]:
+def _drop_overlaps(
+    openings: List[Opening], warnings: List[str], wall_name: str = "wall"
+) -> List[Opening]:
     """Keep the first of overlapping openings on a wall, drop the others.
 
     Openings are visited sorted by wall and then by position, so it is
@@ -270,9 +415,10 @@ def _drop_overlaps(openings: List[Opening], warnings: List[str]) -> List[Opening
         previous_end = last_end.get(opening.wall_index)
         if previous_end is not None and opening.start < previous_end - _OPENING_TOLERANCE:
             warnings.append(
-                "{} on wall {} ({:.2f} m to {:.2f} m) overlaps another opening. "
+                "{} on {} {} ({:.2f} m to {:.2f} m) overlaps another opening. "
                 "It was ignored.".format(
                     _label(opening.kind),
+                    wall_name,
                     opening.wall_index + 1,
                     opening.start,
                     opening.end,
@@ -321,14 +467,17 @@ def _label(kind: str) -> str:
     return "Door" if kind == DOOR else "Window"
 
 
-def _distance_along(wall: Wall, point: Point) -> Optional[float]:
+def _distance_along(
+    wall: Union[Wall, InteriorWall], point: Point, tolerance: float = _OPENING_TOLERANCE
+) -> Optional[float]:
     """Distance of ``point`` along ``wall``, or None if it is not on it.
 
     The vector from the wall start to the point is split into two parts:
     ``along`` (dot product with the wall direction: how far along the wall)
     and ``across`` (cross product: how far off the wall line). The point
     is on the wall when ``across`` is about 0 and ``along`` is between 0
-    and the wall length; the result is clamped to that range.
+    and the wall length; the result is clamped to that range. ``tolerance``
+    is how far off the line (and past its ends) the point may be.
     """
     direction = glm.dvec2(wall.direction)
     relative = glm.dvec2(point) - glm.dvec2(wall.start)
@@ -336,7 +485,7 @@ def _distance_along(wall: Wall, point: Point) -> Optional[float]:
     across = _cross(direction, relative)
     length = wall.length
     if (
-        abs(across) > _OPENING_TOLERANCE
+        abs(across) > tolerance
         or along < -_OPENING_TOLERANCE
         or along > length + _OPENING_TOLERANCE
     ):

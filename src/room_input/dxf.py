@@ -5,8 +5,16 @@ Drawing conventions (``LINE`` or ``LWPOLYLINE`` entities, no arcs):
 * ``WALLS`` layer: the closed floor outline, i.e. the interior faces of the
   walls. An optional thickness (group code 39) gives the wall height;
   otherwise 2.70 m is used. It can be one closed polyline or loose lines.
+* ``INTERIOR_WALLS`` layer (optional): the partitions between rooms, one
+  segment per straight piece of wall, drawn along its *centre line*. The
+  thickness is the polyline's constant width (``LWPOLYLINE`` group code
+  43, i.e. the polyline is drawn as thick as the wall); for ``LINE``
+  entities and polylines without a width it comes from the header
+  variable ``$USERR2`` (drawing units), or 0.10 m when that is not set.
+  They are as tall as the outer walls.
 * ``WINDOWS`` / ``DOORS`` layers: one segment per opening, drawn on top of
-  the wall that holds it. The elevation is the sill height above the floor
+  the wall that holds it (an outer wall, or the centre line of an interior
+  wall). The elevation is the sill height above the floor
   and the thickness (group code 39) is the opening height, so the opening
   looks right when the drawing is viewed in 3D in CAD. Segments drawn flat
   on the floor without a thickness use the defaults: doors 0.00-2.10 m,
@@ -24,8 +32,9 @@ How the import works (:func:`load_dxf`):
    window, door or ignored).
 2. Each entity is broken into straight :class:`_Segment` pieces, already
    converted to metres (:func:`_entity_segments`).
-3. Wall segments become :class:`Wall` objects; door / window segments
-   become :class:`OpeningDraft` objects (:func:`_opening_draft`).
+3. Wall segments become :class:`Wall` objects, interior wall segments
+   :class:`InteriorWall` objects; door / window segments become
+   :class:`OpeningDraft` objects (:func:`_opening_draft`).
 4. :func:`build_room_plan` (in ``geometry.py``) orders and validates the
    walls and places every opening on its wall.
 
@@ -47,12 +56,14 @@ from .errors import RoomInputError
 from .geometry import OpeningDraft, build_room_plan
 from .models import (
     DEFAULT_DOOR_HEIGHT,
+    DEFAULT_INTERIOR_WALL_THICKNESS,
     DEFAULT_WALL_HEIGHT,
     DEFAULT_WALL_THICKNESS,
     DEFAULT_WINDOW_HEIGHT,
     DEFAULT_WINDOW_SILL,
     DOOR,
     WINDOW,
+    InteriorWall,
     Point,
     RoomPlan,
     Wall,
@@ -63,8 +74,11 @@ from .models import (
 _DISTANCE_TOLERANCE = 1e-6
 # Role of the wall layer (doors and windows use DOOR / WINDOW from models).
 _WALL = "wall"
+_INTERIOR_WALL = "interior wall"
 # DXF header variable that stores the wall thickness (in drawing units).
 _THICKNESS_VARIABLE = "$USERR1"
+# DXF header variable with the default interior wall thickness (drawing units).
+_INTERIOR_THICKNESS_VARIABLE = "$USERR2"
 # DXF entity types this reader understands; anything else is skipped.
 _SUPPORTED_ENTITIES = ("LINE", "LWPOLYLINE")
 
@@ -91,6 +105,7 @@ def load_dxf(
     window_layer: str = "WINDOWS",
     door_layer: str = "DOORS",
     wall_thickness: Optional[float] = None,
+    interior_wall_layer: str = "INTERIOR_WALLS",
 ) -> RoomPlan:
     """Load a closed wall outline plus its doors and windows, in metres.
 
@@ -98,8 +113,8 @@ def load_dxf(
 
     Args:
         path: Path of the ``.dxf`` file.
-        wall_layer, window_layer, door_layer: Names of the layers that hold
-            each kind of element (compared ignoring case and surrounding
+        wall_layer, window_layer, door_layer, interior_wall_layer: Names
+            of the layers that hold each kind of element (compared ignoring case and surrounding
             spaces). They must be different from each other.
         wall_thickness: Optional thickness in metres; when ``None`` it is
             read from ``$USERR1`` (see :func:`_read_wall_thickness`).
@@ -121,12 +136,15 @@ def load_dxf(
         (_WALL, wall_layer, "wall_layer"),
         (WINDOW, window_layer, "window_layer"),
         (DOOR, door_layer, "door_layer"),
+        (_INTERIOR_WALL, interior_wall_layer, "interior_wall_layer"),
     ):
         key = layer.strip().casefold()
         if not key:
             raise ValueError("{} must not be empty".format(argument))
         if key in roles:
-            raise ValueError("wall, window and door layers must be different")
+            raise ValueError(
+                "wall, interior wall, window and door layers must be different"
+            )
         roles[key] = role
 
     try:
@@ -145,6 +163,8 @@ def load_dxf(
     elevation: Optional[float] = None  # floor level = elevation of the first wall
     mixed_elevations = False
     opening_segments = []  # (role, segment) pairs, turned into drafts later
+    # (segment, width in metres or None) of every interior wall piece.
+    partition_segments = []
     for entity in document.modelspace():
         layer = entity.dxf.get("layer", "0")
         role = roles.get(layer.strip().casefold())
@@ -158,6 +178,16 @@ def load_dxf(
                 "{} The entity (handle {}) was ignored.".format(
                     problem, entity.dxf.get("handle", "?")
                 )
+            )
+            continue
+
+        if role == _INTERIOR_WALL:
+            width = None
+            if entity.dxftype() == "LWPOLYLINE":
+                width = entity.dxf.get("const_width", 0.0) * unit_scale
+            partition_segments.extend(
+                (segment, width if width and width > _DISTANCE_TOLERANCE else None)
+                for segment in segments
             )
             continue
 
@@ -209,9 +239,27 @@ def load_dxf(
         _opening_draft(role, segment, elevation)
         for role, segment in opening_segments
     ]
+    default_partition = None
+    if partition_segments:
+        default_partition = _read_thickness(
+            document,
+            _INTERIOR_THICKNESS_VARIABLE,
+            "interior wall thickness",
+            DEFAULT_INTERIOR_WALL_THICKNESS,
+            unit_scale,
+            warnings,
+        )
+    interior_walls = [
+        InteriorWall(
+            segment.start,
+            segment.end,
+            width if width is not None else default_partition,
+        )
+        for segment, width in partition_segments
+    ]
     try:
         return build_room_plan(
-            walls, openings, wall_height, wall_thickness, warnings
+            walls, openings, wall_height, wall_thickness, warnings, interior_walls
         )
     except RoomInputError as error:
         # Skipped entities are often the reason the outline does not close.
@@ -329,23 +377,44 @@ def _read_wall_thickness(
     Falls back to :data:`DEFAULT_WALL_THICKNESS` when the variable is
     missing or zero, and also (adding a warning) when it is invalid.
     """
-    value = document.header.get(_THICKNESS_VARIABLE)
+    return _read_thickness(
+        document,
+        _THICKNESS_VARIABLE,
+        "wall thickness",
+        DEFAULT_WALL_THICKNESS,
+        unit_scale,
+        warnings,
+    )
+
+
+def _read_thickness(
+    document: "ezdxf.document.Drawing",
+    variable: str,
+    meaning: str,
+    default: float,
+    unit_scale: float,
+    warnings: List[str],
+) -> float:
+    """A thickness in metres stored in a header variable (drawing units).
+
+    Falls back to ``default`` when the variable is missing or zero, and
+    also (adding a warning) when it is invalid.
+    """
+    value = document.header.get(variable)
     if value is None:
-        return DEFAULT_WALL_THICKNESS
+        return default
     try:
         thickness = float(value) * unit_scale
     except (TypeError, ValueError):
         thickness = float("nan")  # handled by the validity check below
     if not isfinite(thickness) or thickness < 0:
         warnings.append(
-            "DXF {} (wall thickness) is {!r}, which is not a valid thickness; "
-            "{:.2f} m was used.".format(
-                _THICKNESS_VARIABLE, value, DEFAULT_WALL_THICKNESS
-            )
+            "DXF {} ({}) is {!r}, which is not a valid thickness; "
+            "{:.2f} m was used.".format(variable, meaning, value, default)
         )
-        return DEFAULT_WALL_THICKNESS
-    # AutoCAD stores 0.0 when USERR1 was never set.
-    return thickness if thickness > _DISTANCE_TOLERANCE else DEFAULT_WALL_THICKNESS
+        return default
+    # AutoCAD stores 0.0 when USERRn was never set.
+    return thickness if thickness > _DISTANCE_TOLERANCE else default
 
 
 def _opening_draft(

@@ -7,12 +7,14 @@ rotated with the piece. A position is valid when:
 
 * the footprint is entirely inside the floor outline (it may touch the
   walls but not go through them), and
-* it does not overlap the footprint of another piece, nor the area a door
-  needs to swing open, nor the person (:class:`Player`).
+* it does not overlap the footprint of another piece, nor an interior
+  wall, nor the area a door needs to swing open, nor the person
+  (:class:`Player`).
 
 The person is a circle on the floor (the first-person body). It has its
 own rule, :meth:`FurnitureLayout.can_stand`: inside the room, away from
-the walls and from every footprint. So the two never overlap, whichever
+the walls (interior ones too, except through their doors) and from every
+footprint. So the two never overlap, whichever
 of them is moved.
 
 Touching is allowed: the footprints are shrunk by :data:`_CONTACT_GAP`
@@ -30,7 +32,7 @@ import numpy as np
 from .catalog import FurnitureModel
 
 if TYPE_CHECKING:
-    from src.room_input.models import RoomPlan
+    from src.room_input.models import InteriorWall, RoomPlan
 
 
 # Overlaps smaller than this (1 mm) are ignored, so flush contact is valid.
@@ -108,6 +110,12 @@ class FurnitureLayout:
         self.items: List[PlacedFurniture] = []
         self._outline = np.asarray(room.vertices, dtype=np.float64)
         self._door_areas = _door_swing_areas(room)
+        # Furniture may not stand on any part of an interior wall; the
+        # person is only stopped by the solid parts (not the doorways).
+        self._partitions = [wall.footprint() for wall in room.interior_walls]
+        self._partition_solids = [
+            piece for wall in room.interior_walls for piece in _solid_pieces(wall)
+        ]
         self.player = Player()
         self.spawn_player()
 
@@ -167,23 +175,29 @@ class FurnitureLayout:
             < player.radius
         ):
             return False
-        obstacles: Iterable[_Polygon] = self._door_areas + [
-            item.footprint() for item in self.items if item is not ignore
-        ]
+        obstacles: Iterable[_Polygon] = (
+            self._door_areas
+            + self._partitions
+            + [item.footprint() for item in self.items if item is not ignore]
+        )
         return not any(_convex_overlap(box, other) for other in obstacles)
 
     def can_stand(self, x: float, y: float, radius: float) -> bool:
         """Whether a person (a circle of ``radius`` on the floor) fits at ``(x, y)``.
 
         The centre must be inside the room, at least ``radius`` from every
-        wall, and at least ``radius`` from every footprint (collision box).
-        Door swing areas do not count: people walk through them.
+        wall (the solid parts of the interior walls included), and at least
+        ``radius`` from every footprint (collision box). Door swing areas
+        and doorways do not count: people walk through them.
         """
         point = np.array((x, y))
         if not point_in_polygon(point, self._outline):
             return False
         for a, b in zip(self._outline, np.roll(self._outline, -1, axis=0)):
             if _point_segment_distance(point, a, b) < radius:
+                return False
+        for piece in self._partition_solids:
+            if _point_polygon_distance(point, piece) < radius:
                 return False
         return all(
             _point_box_distance(point, item) >= radius for item in self.items
@@ -235,17 +249,53 @@ def _door_swing_areas(room: RoomPlan) -> List[_Polygon]:
     """Square in front of every door, where its leaf swings (kept free).
 
     It matches the swing arc drawn on the floor: ``width`` metres along the
-    wall and ``width`` metres into the room.
+    wall and ``width`` metres into the room (for an interior wall, from
+    the side its normal points to, where the leaf is drawn).
     """
+    hinged = [
+        (room.walls[door.wall_index], room.interior_normal(door.wall_index), door)
+        for door in room.doors
+    ]
+    hinged += [
+        (wall.side(1.0), wall.normal, door)
+        for wall in room.interior_walls
+        for door in wall.doors
+    ]
     areas = []
-    for door in room.doors:
-        wall = room.walls[door.wall_index]
-        nx, ny = room.interior_normal(door.wall_index)
+    for wall, (nx, ny), door in hinged:
         start = np.array(wall.point_at(door.start))
         end = np.array(wall.point_at(door.end))
         depth = np.array((nx, ny)) * door.width
         areas.append(np.array([start, end, end + depth, start + depth]))
     return areas
+
+
+def _solid_pieces(wall: InteriorWall) -> List[_Polygon]:
+    """Footprints of the parts of an interior wall a person cannot cross:
+    the wall without its doorways (windows still block)."""
+    cuts = [0.0]
+    for door in wall.doors:
+        cuts += [door.start, door.end]
+    cuts.append(wall.length)
+    nx, ny = wall.normal
+    half = np.array((nx, ny)) * wall.thickness / 2
+    pieces = []
+    for start, end in zip(cuts[0::2], cuts[1::2]):
+        if end - start <= 1e-6:
+            continue
+        a, b = np.array(wall.point_at(start)), np.array(wall.point_at(end))
+        pieces.append(np.array([a - half, b - half, b + half, a + half]))
+    return pieces
+
+
+def _point_polygon_distance(point: np.ndarray, polygon: _Polygon) -> float:
+    """Distance from ``point`` to a convex polygon (0 if inside it)."""
+    if _point_in_convex(point, polygon):
+        return 0.0
+    return min(
+        _point_segment_distance(point, a, b)
+        for a, b in zip(polygon, np.roll(polygon, -1, axis=0))
+    )
 
 
 def _shrink(rectangle: _Polygon, distance: float) -> _Polygon:

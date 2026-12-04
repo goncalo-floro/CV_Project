@@ -189,7 +189,9 @@ class MainWindow:
                 "Esc: soltar o rato   Clique na vista: prender o rato"
             )
         else:
-            self.sidebar.draw(screen, layout.sidebar, editor.selected)
+            self.sidebar.draw(
+                screen, layout.sidebar, editor.selected, editor.selection_note()
+            )
             controls = (
                 "Direito: orbitar   Roda: zoom   R: repor vista   "
                 "C: paredes   Q/E: rodar   Delete: apagar"

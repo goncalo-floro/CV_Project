@@ -70,6 +70,8 @@ _SCROLLBAR_WIDTH = 4
 _SELECTION_HEIGHT = 74  # height of the bottom part when a piece is selected
 _HEADER_HEIGHT = 26  # the "Luminárias" title inside the list
 _ADJUST_ROW = 26  # one "Fluxo  800 lm  [-] [+]" row of a selected light
+_NOTE_HEIGHT = 16  # the warning line under a selected light's name
+NOTE_COLOR = (238, 190, 92)
 _MOUNT_NAMES = {"ceiling": "teto", "floor": "chão", "furniture": "em móvel"}
 
 
@@ -138,7 +140,9 @@ class Sidebar:
         screen: pygame.Surface,
         rect: pygame.Rect,
         selected: Optional[Union[PlacedFurniture, PlacedLight]],
+        note: Optional[str] = None,
     ) -> None:
+        """``note``: a warning shown under a selected light's name."""
         pygame.draw.rect(screen, SIDEBAR_COLOR, rect, border_radius=12)
         screen.blit(
             self.title_font.render("Mobiliário", True, TEXT_COLOR),
@@ -149,11 +153,11 @@ class Sidebar:
         self._delete_rect = None
         self._adjust_rects = []
         if selected is not None:
-            height = _selection_height(selected)
+            height = _selection_height(selected) + (_NOTE_HEIGHT if note else 0)
             bottom -= height
             area = pygame.Rect(rect.left, bottom + _PADDING, rect.width, height)
             if isinstance(selected, PlacedLight):
-                self._draw_light_selection(screen, area, selected)
+                self._draw_light_selection(screen, area, selected, note)
             else:
                 self._draw_selection(screen, area, selected)
 
@@ -270,7 +274,11 @@ class Sidebar:
         )
 
     def _draw_light_selection(
-        self, screen: pygame.Surface, rect: pygame.Rect, light: PlacedLight
+        self,
+        screen: pygame.Surface,
+        rect: pygame.Rect,
+        light: PlacedLight,
+        note: Optional[str] = None,
     ) -> None:
         """Name and mount, one row per value with -/+ buttons, then "Apagar"."""
         left = rect.left + _PADDING
@@ -287,6 +295,12 @@ class Sidebar:
             (left, rect.top + 10),
         )
         top = rect.top + 34
+        if note:
+            screen.blit(
+                self.small_font.render(_fit(self.small_font, note, width), True, NOTE_COLOR),
+                (left, top - 2),
+            )
+            top += _NOTE_HEIGHT
         for label, value, what in _light_rows(light):
             screen.blit(self.small_font.render(label, True, SUBTITLE_COLOR), (left, top + 6))
             minus = pygame.Rect(left + width - 52, top, 24, 22)

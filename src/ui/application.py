@@ -21,11 +21,13 @@ import pygame
 # (everything lives inside the ``src`` package).
 if __package__ and __package__.startswith("src."):
     from ..rendering.pipeline import Frame, RenderPipeline
+    from ..rendering.scene_lights import shadow_lights
     from ..room_input import RoomInputError, RoomPlan, load_dxf
     from ..scene.catalog import CatalogError, load_catalog
     from ..scene.luminaires import load_light_presets
 else:
     from rendering.pipeline import Frame, RenderPipeline
+    from rendering.scene_lights import shadow_lights
     from room_input import RoomInputError, RoomPlan, load_dxf
     from scene.catalog import CatalogError, load_catalog
     from scene.luminaires import load_light_presets
@@ -465,6 +467,7 @@ def run() -> None:
                         walker,
                         layout.room_area.size,
                         context,
+                        shadow_lights(editor.layout.lights),
                     )
                 )
                 if not isinstance(image, moderngl.Texture):

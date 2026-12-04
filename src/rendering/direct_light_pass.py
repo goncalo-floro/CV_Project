@@ -6,6 +6,9 @@ texture) and the frame has lights; otherwise it hands ``previous`` on, so
 the application keeps its own preview. Once the PBR pass returns an image,
 this pass steps aside by itself and can be deleted.
 
+Each luminaire is drawn as a small glowing cube in its colour, so it can
+be seen in the image.
+
 Shading: Lambert diffuse in photometric units (lux), the same as the shadow
 sandbox. The shadow visibility multiplies the direct light only; a constant
 ambient term stands for the light bounced around the room.
@@ -14,10 +17,11 @@ ambient term stands for the light bounced around the room.
 from math import cos, pi, radians
 from typing import Any, Dict, Optional, Sequence, Tuple
 
+import glm
 import moderngl
 import numpy as np
 
-from .gpu_scene import GpuMesh
+from .gpu_scene import GpuMesh, QuadBuilder, SceneObject
 from .pipeline import RenderPass
 from .shadow_pass import ShadowMapPass
 from .shadows import glsl_system_library
@@ -27,7 +31,8 @@ if __package__ and __package__.startswith("src."):
 else:
     from scene.luminaires import light_color
 
-MAX_LIGHTS = 8  # luminaires lit by this pass (the first ones in frame.lights)
+MAX_LIGHTS = 16  # luminaires lit by this pass (the first ones in frame.lights)
+MARKER_HALF = 0.04  # metres: half the size of a luminaire's glowing cube
 AMBIENT_LX = 6.0
 EXPOSURE = 0.12
 PCF_RADIUS = 1  # 3x3 (docs/sombras/03_etapa3.md)
@@ -65,6 +70,7 @@ in vec3 v_color;
 
 uniform vec3 u_eye;
 uniform float u_alpha;          // 1 opaque, < 1 glass
+uniform vec3 u_emissive;        // not black: a luminaire's marker, not lit
 uniform float u_ambient_lx;
 uniform float u_exposure;
 uniform int u_light_count;
@@ -80,6 +86,10 @@ uniform vec3 u_light_rgb[MAX_LIGHTS];   // colour of the light (Kelvin)
 out vec4 frag_color;
 
 void main() {
+    if (u_emissive != vec3(0.0)) {
+        frag_color = vec4(u_emissive, 1.0);
+        return;
+    }
     vec3 N = normalize(v_normal);
     // Lit from both sides: the catalogue's thin panels have one face only.
     if (dot(N, u_eye - v_world_pos) < 0.0) {
@@ -133,6 +143,7 @@ class DirectLightPreviewPass(RenderPass):
         self._depth: Optional[moderngl.Renderbuffer] = None
         self._framebuffer: Optional[moderngl.Framebuffer] = None
         self._vaos: Dict[Tuple[int, int], moderngl.VertexArray] = {}
+        self._marker: Optional[GpuMesh] = None
 
     def run(self, frame: Any, previous: Any) -> Any:
         ctx = getattr(frame, "context", None)
@@ -169,8 +180,10 @@ class DirectLightPreviewPass(RenderPass):
         ctx.disable(moderngl.CULL_FACE | moderngl.BLEND)
 
         program["u_alpha"].value = 1.0
+        program["u_emissive"].value = (0.0, 0.0, 0.0)
         for obj in scene.objects:
             self._draw(obj, obj.mesh.shadow_indices)
+        self._draw_markers(lights)
         # Glass last, blended, without hiding what is behind it.
         ctx.enable(moderngl.BLEND)
         ctx.blend_func = moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA
@@ -186,6 +199,9 @@ class DirectLightPreviewPass(RenderPass):
         for vao in self._vaos.values():
             vao.release()
         self._vaos.clear()
+        if self._marker is not None:
+            self._marker.release()
+            self._marker = None
         for item in (self._framebuffer, self.texture, self._depth, self.program):
             if item is not None:
                 item.release()
@@ -253,6 +269,19 @@ class DirectLightPreviewPass(RenderPass):
             values = [row[column] for row in rows]
             values += [values[-1]] * (uniform.array_length - len(values))  # pad
             uniform.value = values
+
+    def _draw_markers(self, lights: Sequence[Any]) -> None:
+        """A small glowing cube at every luminaire, in its colour."""
+        if self._marker is None:
+            builder = QuadBuilder()
+            builder.box((-MARKER_HALF,) * 3, (MARKER_HALF,) * 3)
+            self._marker = builder.upload(self.ctx, (1.0, 1.0, 1.0))
+        for light in lights:
+            glow = tuple(c ** (1 / 2.2) for c in light_color(light.kelvin))  # to sRGB
+            self.program["u_emissive"].value = glow
+            marker = SceneObject("luminaire", self._marker, glm.translate(glm.vec3(light.position)))
+            self._draw(marker, self._marker.shadow_indices)
+        self.program["u_emissive"].value = (0.0, 0.0, 0.0)
 
     def _draw(self, obj, indices: Optional[moderngl.Buffer]) -> None:
         if indices is None:

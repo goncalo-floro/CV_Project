@@ -108,8 +108,12 @@ class ShadowSystem:
             casters,
             casters_version,
         )
-        if previous_target is not None:  # None: headless, nothing bound yet
-            previous_target.use()  # give the caller its framebuffer back
+        # Give the caller its framebuffer back (unless there was none, as in
+        # a headless context, or it has been released since).
+        if previous_target is not None and not isinstance(
+            previous_target.mglo, moderngl.InvalidObject
+        ):
+            previous_target.use()
 
         self.maps, self._slot_of_light = [], []
         next_spot, next_point = 0, 0

@@ -38,6 +38,7 @@ from .room_view import (
 )
 
 if __package__ and __package__.startswith("src."):
+    from ..rendering.scene_lights import has_shadow
     from ..scene.furniture import FurnitureLayout, PlacedFurniture
     from ..scene.luminaires import (
         LightPreset,
@@ -47,6 +48,7 @@ if __package__ and __package__.startswith("src."):
         light_color,
     )
 else:
+    from rendering.scene_lights import has_shadow
     from scene.furniture import FurnitureLayout, PlacedFurniture
     from scene.luminaires import (
         LightPreset,
@@ -364,6 +366,16 @@ class FurnitureEditor:
                     FurnitureView(ghost, INVALID_COLOR, INVALID_COLOR, INVALID_COLOR)
                 )
         return views
+
+    def selection_note(self) -> Optional[str]:
+        """A warning about the selected light, shown under its name: the
+        renderer gives shadows to a limited number of lights."""
+        light = self.selected
+        if not isinstance(light, PlacedLight) or self.layout is None:
+            return None
+        if has_shadow(self.layout.lights, light):
+            return None
+        return "Sem sombra: limite de luzes deste tipo"
 
     def light_views(self) -> List[LightView]:
         """What to draw for the lights: the placed ones (following a piece

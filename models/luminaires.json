@@ -1,0 +1,43 @@
+{
+  "_comment": "Luminárias que aparecem na barra lateral. 'kind': 'spot' (cone para baixo) ou 'point' (todas as direções). 'mount': 'ceiling' (presa ao teto) ou 'floor' (um ponto a 'height_m' do chão; largada em cima de um móvel fica presa a ele, 'furniture_height_m' acima do tampo). Fluxo em lúmens, cor em Kelvin, ângulos dos spots em graus (meio-ângulo do cone).",
+  "items": [
+    {
+      "id": "downlight",
+      "name": "Downlight",
+      "kind": "spot",
+      "mount": "ceiling",
+      "flux_lm": 800,
+      "kelvin": 3000,
+      "inner_angle_deg": 25,
+      "outer_angle_deg": 40
+    },
+    {
+      "id": "ceiling_light",
+      "name": "Luz de teto",
+      "kind": "point",
+      "mount": "ceiling",
+      "flux_lm": 1200,
+      "kelvin": 3000
+    },
+    {
+      "id": "floor_lamp",
+      "name": "Candeeiro de pé",
+      "kind": "point",
+      "mount": "floor",
+      "flux_lm": 1500,
+      "kelvin": 2700,
+      "height_m": 1.5
+    },
+    {
+      "id": "reading_spot",
+      "name": "Foco de leitura",
+      "kind": "spot",
+      "mount": "floor",
+      "flux_lm": 400,
+      "kelvin": 3000,
+      "inner_angle_deg": 30,
+      "outer_angle_deg": 50,
+      "height_m": 1.4
+    }
+  ]
+}

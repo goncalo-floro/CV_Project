@@ -17,6 +17,10 @@ the walls (interior ones too, except through their doors) and from every
 footprint. So the two never overlap, whichever
 of them is moved.
 
+Lights (``scene.luminaires``) live in the layout too (:attr:`FurnitureLayout.lights`):
+the foot of a floor lamp is an obstacle for furniture and the person, and
+a light attached to a piece is removed with it.
+
 Touching is allowed: the footprints are shrunk by :data:`_CONTACT_GAP`
 before testing, so pieces can stand flush against a wall or each other.
 """
@@ -33,6 +37,7 @@ from .catalog import FurnitureModel
 
 if TYPE_CHECKING:
     from src.room_input.models import InteriorWall, RoomPlan
+    from src.scene.luminaires import PlacedLight
 
 
 # Overlaps smaller than this (1 mm) are ignored, so flush contact is valid.
@@ -108,6 +113,8 @@ class FurnitureLayout:
     def __init__(self, room: RoomPlan) -> None:
         self.room = room
         self.items: List[PlacedFurniture] = []
+        # Placed with the rules of scene.luminaires (can_place_light).
+        self.lights: List[PlacedLight] = []
         self._outline = np.asarray(room.vertices, dtype=np.float64)
         self._door_areas = _door_swing_areas(room)
         # Furniture may not stand on any part of an interior wall; the
@@ -175,6 +182,13 @@ class FurnitureLayout:
             < player.radius
         ):
             return False
+        for light in self.lights:  # the foot of a floor lamp
+            foot = light.foot()
+            if foot is not None and (
+                _point_rect_distance(np.array(foot[:2]), x, y, rotation, half_w, half_d)
+                < foot[2]
+            ):
+                return False
         obstacles: Iterable[_Polygon] = (
             self._door_areas
             + self._partitions
@@ -199,6 +213,10 @@ class FurnitureLayout:
         for piece in self._partition_solids:
             if _point_polygon_distance(point, piece) < radius:
                 return False
+        for light in self.lights:  # the foot of a floor lamp
+            foot = light.foot()
+            if foot is not None and np.hypot(x - foot[0], y - foot[1]) < radius + foot[2]:
+                return False
         return all(
             _point_box_distance(point, item) >= radius for item in self.items
         )
@@ -207,7 +225,15 @@ class FurnitureLayout:
         self.items.append(item)
 
     def remove(self, item: PlacedFurniture) -> None:
+        """Remove a piece and the lights attached to it."""
         self.items.remove(item)
+        self.lights = [light for light in self.lights if light.host is not item]
+
+    def add_light(self, light: PlacedLight) -> None:
+        self.lights.append(light)
+
+    def remove_light(self, light: PlacedLight) -> None:
+        self.lights.remove(light)
 
 
 def _point_segment_distance(point: np.ndarray, a: np.ndarray, b: np.ndarray) -> float:

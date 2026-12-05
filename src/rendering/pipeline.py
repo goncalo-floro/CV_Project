@@ -57,6 +57,7 @@ class Frame:
     size: Tuple[int, int]  # output image size in pixels
     # The window's ModernGL context (``None`` when running without a window).
     context: Optional[moderngl.Context] = None
+    lights: Sequence[Any] = ()
 
 
 class RenderPass:

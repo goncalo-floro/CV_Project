@@ -34,7 +34,8 @@ CV_Project/
 ├── presentations/  # Apresentação do projeto
 ├── files/          # Exemplos de entrada
 ├── models/         # Modelos 3D (glTF), uma pasta por pack/objeto
-│   └── catalog.json      # Objetos que aparecem na barra lateral
+│   ├── catalog.json      # Objetos que aparecem na barra lateral
+│   └── luminaires.json   # Luminárias da barra lateral (lm, K, teto / chão)
 ├── src/
 │   ├── main.py     # Ponto de entrada da aplicação
 │   ├── room_input/
@@ -44,9 +45,15 @@ CV_Project/
 │   │   └── errors.py     # Erros de importação
 │   ├── scene/
 │   │   ├── catalog.py    # Leitura do catálogo e dos modelos glTF (Trimesh)
-│   │   └── furniture.py  # Móveis colocados e caixas de colisão
+│   │   ├── furniture.py  # Móveis colocados e caixas de colisão
+│   │   └── luminaires.py # Luzes colocadas (teto, chão, num móvel) e regras
 │   ├── rendering/
-│   │   └── pipeline.py   # Pipeline da primeira pessoa (fases por implementar)
+│   │   ├── pipeline.py         # Pipeline da primeira pessoa
+│   │   ├── shadows/            # Shadow maps (spot, pontual em atlas 3×2, PCF)
+│   │   ├── gpu_scene.py        # Sala e mobília na GPU
+│   │   ├── shadow_pass.py      # Fase "Shadow maps"
+│   │   ├── direct_light_pass.py# Fase provisória: luz direta com sombras
+│   │   └── scene_lights.py     # Luminárias -> luzes do renderer
 │   └── ui/
 │       ├── application.py      # Ciclo e eventos da aplicação
 │       ├── camera.py           # Órbita, zoom; matrizes de vista/projeção (PyGLM)
@@ -174,6 +181,25 @@ OpenGL e cada fase recebe o contexto ModernGL em `Frame.context`; quando a
 numa fase liga-a ou desliga-a (uma fase desligada é saltada e a seguinte recebe
 o resultado da anterior).
 
+## Luminárias
+
+Por baixo da mobília, a barra lateral tem as luminárias de
+[models/luminaires.json](models/luminaires.json): Downlight (spot de teto), Luz de teto
+(pontual), Candeeiro de pé (pontual) e Foco de leitura (spot). Por agora são pontos (um
+losango na cor da luz), sem modelo 3D.
+
+| Ação | Como |
+|------|------|
+| Colocar | Arrastar um cartão para a sala. As de teto ficam a 2 cm do teto; as outras ficam no chão ou, largadas em cima de um móvel, **presas a ele** (acompanham-no e são apagadas com ele) |
+| Selecionar / mover / apagar | Como os móveis (clicar no losango, arrastar, `Delete`) |
+| Editar | No painel da seleção: fluxo (lm), cor (K) e altura, com `-` / `+` |
+
+Os spots mostram no chão o círculo da zona bem iluminada. Uma luz não pode ficar dentro
+de uma parede nem em cima de outra luz; o pé de um candeeiro de pé não pode tocar em
+portas, móveis ou na pessoa. Na primeira pessoa, as luminárias iluminam a sala e fazem
+sombra (até 4 spots e 2 pontuais com sombra; o painel avisa quando uma luz fica sem).
+Detalhes e fotometria: [docs/luminarias/README.md](docs/luminarias/README.md).
+
 ## Sombras
 
 Módulo `src/rendering/shadows/`: shadow maps para spots (perspetiva) e luzes pontuais
@@ -191,15 +217,9 @@ As sombras já estão na pipeline (`rendering/pipeline.py`):
    fase "Shadow maps" no painel tira as sombras. Quando o PBR devolver uma imagem, esta
    fase deixa-a passar e pode ser apagada.
 
-**O que falta:** luminárias na cena. As duas fases leem `frame.lights` (lista de
-`shadows.SpotLight` / `shadows.PointLight`); enquanto não existir, não fazem nada e a
-aplicação mostra a pré-visualização de sempre. Basta acrescentar ao `Frame`:
-
-```python
-lights: Sequence[Any] = ()   # SpotLight / PointLight da cena
-```
-
-e passá-las em `application.py` quando a cena tiver candeeiros.
+As duas fases leem `frame.lights`: as luminárias da sala, convertidas por
+`rendering/scene_lights.py` em `shadows.SpotLight` / `shadows.PointLight`. Sem
+luminárias não fazem nada e a aplicação mostra a pré-visualização de sempre.
 
 ### Do lado Python
 

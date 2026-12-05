@@ -189,7 +189,9 @@ class MainWindow:
                 "Esc: soltar o rato   Clique na vista: prender o rato"
             )
         else:
-            self.sidebar.draw(screen, layout.sidebar, editor.selected)
+            self.sidebar.draw(
+                screen, layout.sidebar, editor.selected, editor.selection_note()
+            )
             controls = (
                 "Direito: orbitar   Roda: zoom   R: repor vista   "
                 "C: paredes   Q/E: rodar   Delete: apagar"
@@ -236,7 +238,11 @@ class MainWindow:
                 return
             pieces = editor.layout.items if editor.layout else []
             renderer.draw_first_person(
-                room, area, first_person, [FurnitureView(item) for item in pieces]
+                room,
+                area,
+                first_person,
+                [FurnitureView(item) for item in pieces],
+                editor.light_views(),
             )
         else:
             renderer.draw_orbit(
@@ -246,6 +252,7 @@ class MainWindow:
                 editor.views(),
                 self.cut_walls,
                 editor.player_view(),
+                editor.light_views(),
             )
 
     def _draw_hint(self, screen: pygame.Surface, area: pygame.Rect, text: str) -> None:

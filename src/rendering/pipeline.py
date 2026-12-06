@@ -19,8 +19,9 @@ unchanged (:meth:`RenderPass.run`). Each pass can be switched off
 disabled pass is skipped and the next one receives the previous output
 unchanged.
 
-Implemented so far: the shadow maps (``rendering.shadow_pass``) and, until
-the G-buffer and PBR exist, a provisional image with the luminaires' direct
+Implemented so far: the shadow maps (``rendering.shadow_pass``), the PBR
+shading (``rendering.pbr_pass``, which waits for a G-buffer in ``previous``)
+and, until the G-buffer exists, a provisional image with the luminaires' direct
 light and shadows (``rendering.direct_light_pass``). Both need lights in
 the frame (``Frame.lights``); without them they do nothing.
 
@@ -85,12 +86,6 @@ class GBufferPass(RenderPass):
     name = "G-buffer (deferred)"
 
 
-class PBRShadingPass(RenderPass):
-    """Lighting of the G-buffer with the lamps (metallic-roughness)."""
-
-    name = "PBR shading"
-
-
 class LuxMapPass(RenderPass):
     """Illuminance (lux) on the floor, as a colour map."""
 
@@ -111,13 +106,14 @@ def _default_passes() -> List[RenderPass]:
     """The pipeline's passes, in order. Imported here, not at the top,
     because those modules import :class:`RenderPass` from this one."""
     from .direct_light_pass import DirectLightPreviewPass
+    from .pbr_pass import PBRShadingPass
     from .shadow_pass import ShadowMapPass
 
     shadows = ShadowMapPass()
     return [
         shadows,
         GBufferPass(),
-        PBRShadingPass(),
+        PBRShadingPass(shadows),
         DirectLightPreviewPass(shadows),
         LuxMapPass(),
     ]

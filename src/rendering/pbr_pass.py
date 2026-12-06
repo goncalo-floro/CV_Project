@@ -6,7 +6,8 @@ colour, metallic, roughness). This pass draws one full-screen triangle and,
 for every pixel, adds up the light of every luminaire with the glTF
 metallic-roughness BRDF (Cook-Torrance: GGX, Smith, Schlick), in
 photometric units (lux, see ``rendering.photometry``), with the shadow maps
-of ``ShadowMapPass``. The result is a ``moderngl.Texture``: the image the
+of ``ShadowMapPass``. The light bounced around the room is an ambient term
+with a diffuse and a specular part (so smooth metals are not black). The result is a ``moderngl.Texture``: the image the
 application shows.
 
 What it reads from ``previous`` (the G-buffer). Any object with these
@@ -41,6 +42,10 @@ EXPOSURE = 0.12  # camera exposure for the tone mapping
 PCF_RADIUS = 1  # 3x3 soft shadow edges
 BACKGROUND = (0.13, 0.15, 0.19)  # sRGB, where the G-buffer has no geometry
 MIN_ROUGHNESS = 0.04  # roughness 0 would make an infinitely thin highlight
+# The ambient environment is brighter above (lit ceiling and walls) than
+# below (floor); the two average to 1, so AMBIENT_LX stays the illuminance.
+AMBIENT_ABOVE = 1.3
+AMBIENT_BELOW = 0.7
 
 GBUFFER_ATTRIBUTES = ("albedo", "normal", "material", "position")
 
@@ -58,6 +63,8 @@ _FRAGMENT = """
 #version 330 core
 const float PI = 3.14159265;
 const int MAX_LIGHTS = %(max_lights)d;
+const float AMBIENT_ABOVE = %(ambient_above)f;  // relative brightness of the
+const float AMBIENT_BELOW = %(ambient_below)f;  // environment above / below
 
 %(library)s
 
@@ -126,6 +133,44 @@ vec3 brdf(vec3 N, vec3 V, vec3 L, vec3 albedo, float metallic, float roughness) 
     return diffuse + specular;
 }
 
+// --- Ambient (light bounced around the room) ---------------------------------
+//
+// The room around every point is treated as a big, soft environment whose
+// radiance is u_ambient_lx / PI (a uniform environment of radiance Le gives
+// an illuminance of PI * Le), a bit brighter from above (lit ceiling and
+// walls) than from below (floor, furniture).
+
+// Environment radiance seen in direction D.
+float environment(vec3 D) {
+    return u_ambient_lx / PI * mix(AMBIENT_BELOW, AMBIENT_ABOVE, D.z * 0.5 + 0.5);
+}
+
+// Pre-integrated specular BRDF for an environment light: returns (scale, bias)
+// so that the reflected fraction is F0 * scale + bias (B. Karis, "Physically
+// Based Shading on Mobile", 2014: an analytic fit of the split-sum table).
+vec2 environment_brdf(float roughness, float NdotV) {
+    const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);
+    const vec4 c1 = vec4(1.0, 0.0425, 1.04, -0.04);
+    vec4 r = roughness * c0 + c1;
+    float a004 = min(r.x * r.x, exp2(-9.28 * NdotV)) * r.x + r.y;
+    return vec2(-1.04, 1.04) * a004 + r.zw;
+}
+
+vec3 ambient(vec3 N, vec3 V, vec3 albedo, float metallic, float roughness) {
+    float NdotV = max(dot(N, V), 1e-4);
+    vec3 F0 = mix(vec3(0.04), albedo, metallic);
+    vec2 ab = environment_brdf(roughness, NdotV);
+    vec3 specular_fraction = F0 * ab.x + ab.y;
+    // Smooth surfaces reflect what is in the mirror direction; rough ones
+    // see the environment from all around (towards the normal).
+    vec3 R = reflect(-V, N);
+    vec3 towards = normalize(mix(R, N, roughness * roughness));
+    vec3 specular = specular_fraction * environment(towards);
+    // What was reflected does not enter the surface; metals have no diffuse.
+    vec3 diffuse = (1.0 - specular_fraction) * (1.0 - metallic) * albedo * environment(N);
+    return diffuse + specular;
+}
+
 // --- Main --------------------------------------------------------------------
 
 void main() {
@@ -178,8 +223,7 @@ void main() {
         }
         radiance += brdf(N, V, L, albedo, metallic, roughness) * E * u_light_rgb[i];
     }
-    // Bounced light: a constant, diffuse only, darker in creases (AO).
-    radiance += u_ambient_lx * (1.0 - metallic) * albedo / PI * ao;
+    radiance += ambient(N, V, albedo, metallic, roughness) * ao;
 
     vec3 mapped = 1.0 - exp(-radiance * u_exposure);           // tone mapping
     frag_color = vec4(pow(mapped, vec3(1.0 / 2.2)), 1.0);       // to sRGB
@@ -266,7 +310,12 @@ class PBRShadingPass(RenderPass):
             self.program = ctx.program(
                 vertex_shader=_VERTEX,
                 fragment_shader=_FRAGMENT
-                % {"max_lights": MAX_LIGHTS, "library": glsl_system_library()},
+                % {
+                    "max_lights": MAX_LIGHTS,
+                    "ambient_above": AMBIENT_ABOVE,
+                    "ambient_below": AMBIENT_BELOW,
+                    "library": glsl_system_library(),
+                },
             )
             self._triangle = ctx.vertex_array(self.program, [])
         if self.texture is None or self.texture.size != tuple(size):

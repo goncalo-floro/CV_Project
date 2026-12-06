@@ -5,11 +5,12 @@ an on / off switch (click the row to toggle it), its state ("por
 implementar" for the placeholders, "desligada" when switched off) and,
 once implemented, the time it took in the last frame. While no pass
 produces an image, a note says the view is the simple ModernGL preview.
+Under a pass, each of its ``settings()`` gets a line with "-" / "+".
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, List, Optional, Tuple
+from typing import TYPE_CHECKING, Callable, List, Optional, Tuple
 
 import pygame
 
@@ -32,6 +33,8 @@ DISABLED_TEXT_COLOR = (120, 130, 146)
 _PADDING = 12
 _ROW_HEIGHT = 46
 _SWITCH_SIZE = (30, 16)
+_SETTING_HEIGHT = 22
+_BUTTON_SIZE = 18
 
 
 class PipelinePanel:
@@ -42,6 +45,10 @@ class PipelinePanel:
         self.body_font = pygame.font.Font(None, 19)
         self.small_font = pygame.font.Font(None, 16)
         self._rows: List[Tuple[pygame.Rect, int]] = []  # (row, pass index)
+        self._buttons: List[Tuple[pygame.Rect, Callable[[], None]]] = []
+
+    def button_at(self, pos: Tuple[int, int]) -> Optional[Callable[[], None]]:
+        return next((action for rect, action in self._buttons if rect.collidepoint(pos)), None)
 
     def pass_at(self, pos: Tuple[int, int]) -> Optional[int]:
         """Index of the pass whose row is under ``pos``, if any."""
@@ -62,6 +69,7 @@ class PipelinePanel:
         mouse = pygame.mouse.get_pos() if pygame.mouse.get_visible() else (-1, -1)
         top = rect.top + 42
         self._rows = []
+        self._buttons = []
         for index, render_pass in enumerate(pipeline.passes):
             row = pygame.Rect(left, top, width, _ROW_HEIGHT - 6)
             self._rows.append((row, index))
@@ -91,6 +99,12 @@ class PipelinePanel:
             )
             self._draw_switch(screen, row, enabled)
             top += _ROW_HEIGHT
+            if enabled:
+                for setting in render_pass.settings():
+                    self._draw_setting(screen, left, top, width, setting, mouse)
+                    top += _SETTING_HEIGHT
+                if render_pass.settings():
+                    top += 6
 
         if not any(p.enabled and p.implemented for p in pipeline.passes):
             for line in ("Imagem atual: pré-visualização", "(ModernGL), sem a pipeline."):
@@ -98,6 +112,20 @@ class PipelinePanel:
                     self.small_font.render(line, True, SUBTITLE_COLOR), (left, top + 4)
                 )
                 top += 16
+
+    def _draw_setting(self, screen, left: int, top: int, width: int, setting, mouse) -> None:
+        text = "{}: {}".format(setting.label, setting.value())
+        screen.blit(self.small_font.render(text, True, SUBTITLE_COLOR), (left + 16, top + 4))
+        plus = pygame.Rect(left + width - 8 - _BUTTON_SIZE, top, _BUTTON_SIZE, _BUTTON_SIZE)
+        minus = plus.move(-(_BUTTON_SIZE + 4), 0)
+        for rect, label, action in ((minus, "-", setting.decrease), (plus, "+", setting.increase)):
+            hovered = rect.collidepoint(mouse)
+            pygame.draw.rect(
+                screen, CARD_HOVER_COLOR if hovered else CARD_COLOR, rect, border_radius=4
+            )
+            glyph = self.body_font.render(label, True, TEXT_COLOR)
+            screen.blit(glyph, glyph.get_rect(center=rect.center))
+            self._buttons.append((rect, action))
 
     def _draw_switch(self, screen: pygame.Surface, row: pygame.Rect, on: bool) -> None:
         """Small on / off switch at the right of a row (knob right = on)."""

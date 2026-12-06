@@ -1,56 +1,45 @@
-"""PBR shading pass of the render pipeline (owner: Gonçalo Floro).
+"""PBR shading pass (owner: Gonçalo Floro).
 
-Deferred shading: the G-buffer pass has already drawn the scene once from
-the camera and stored, per pixel, *what is there* (position, normal, base
-colour, metallic, roughness). This pass draws one full-screen triangle and,
-for every pixel, adds up the light of every luminaire with the glTF
-metallic-roughness BRDF (Cook-Torrance: GGX, Smith, Schlick), in
-photometric units (lux, see ``rendering.photometry``), with the shadow maps
-of ``ShadowMapPass``. The light bounced around the room is an ambient term
-with a diffuse and a specular part (so smooth metals are not black). The result is a ``moderngl.Texture``: the image the
-application shows.
+Lights every pixel of the G-buffer with ``frame.lights``: glTF
+metallic-roughness BRDF (Cook-Torrance), lux from ``rendering.photometry``,
+shadows from ``ShadowMapPass``, a diffuse + specular ambient, then exposure,
+tone mapping and sRGB. Returns the image as a ``moderngl.Texture``.
 
-What it reads from ``previous`` (the G-buffer). Any object with these
-attributes works (structural typing, like the shadow module's casters):
+Reads from ``previous`` any object with these textures (image-sized):
 
-    albedo    texture: rgb = base colour (LINEAR), a = ambient occlusion
-    normal    texture: xyz = world normal (unit), a = 1 where there is
-              geometry, 0 for the background
-    material  texture: r = metallic, g = roughness, b = 1 for emissive
-              pixels (luminaire markers: albedo is then their colour)
-    position  texture: xyz = world position (metres, Z up)
+    albedo    rgb = base colour (linear), a = ambient occlusion
+    normal    xyz = world normal, a = 1 where there is geometry
+    material  r = metallic, g = roughness, b = 1 for emissive (light markers)
+    position  xyz = world position
 
-All four have the size of the image. When ``previous`` is not such an
-object (no G-buffer yet) or there are no lights, the pass hands
-``previous`` on unchanged, so the application keeps its preview.
-
-Texture units: 0..3 for the G-buffer; 8..13 belong to the shadow maps.
+Without them (no G-buffer yet) or without lights, ``previous`` is handed on.
+Texture units: 0..3 G-buffer, 8..13 shadow maps.
 """
 
-from typing import Any, Optional, Sequence, Tuple
+from typing import Any, List, Optional, Sequence, Tuple
 
 import moderngl
 
 from .photometry import light_params
-from .pipeline import RenderPass
+from .pipeline import PassSetting, RenderPass
 from .shadow_pass import ShadowMapPass
 from .shadows import glsl_system_library
 
-MAX_LIGHTS = 16  # same limit as the provisional direct-light pass
-AMBIENT_LX = 6.0  # light bounced around the room, as a constant
-EXPOSURE = 0.12  # camera exposure for the tone mapping
-PCF_RADIUS = 1  # 3x3 soft shadow edges
-BACKGROUND = (0.13, 0.15, 0.19)  # sRGB, where the G-buffer has no geometry
-MIN_ROUGHNESS = 0.04  # roughness 0 would make an infinitely thin highlight
-# The ambient environment is brighter above (lit ceiling and walls) than
-# below (floor); the two average to 1, so AMBIENT_LX stays the illuminance.
+MAX_LIGHTS = 16
+AMBIENT_LX = 6.0
+EXPOSURE = 0.12
+EXPOSURE_STEP = 2 ** 0.5  # half a stop per click
+TONE_MAPPINGS = ("ACES", "exponencial")
+PCF_RADIUS = 1
+BACKGROUND = (0.13, 0.15, 0.19)  # sRGB
+MIN_ROUGHNESS = 0.04
+# Ambient brighter from above (ceiling) than below (floor); they average to 1.
 AMBIENT_ABOVE = 1.3
 AMBIENT_BELOW = 0.7
 
 GBUFFER_ATTRIBUTES = ("albedo", "normal", "material", "position")
 
-# One triangle that covers the whole screen, made from gl_VertexID alone
-# (no vertex buffer): corners (-1,-1), (3,-1), (-1,3).
+# Full-screen triangle from gl_VertexID (no vertex buffer).
 _VERTEX = """
 #version 330 core
 void main() {
@@ -63,8 +52,8 @@ _FRAGMENT = """
 #version 330 core
 const float PI = 3.14159265;
 const int MAX_LIGHTS = %(max_lights)d;
-const float AMBIENT_ABOVE = %(ambient_above)f;  // relative brightness of the
-const float AMBIENT_BELOW = %(ambient_below)f;  // environment above / below
+const float AMBIENT_ABOVE = %(ambient_above)f;
+const float AMBIENT_BELOW = %(ambient_below)f;
 
 %(library)s
 
@@ -76,32 +65,32 @@ uniform sampler2D u_gb_position;
 uniform vec3 u_eye;
 uniform float u_ambient_lx;
 uniform float u_exposure;
+uniform int u_tone_mapping;     // 0 = ACES, 1 = exponential
 uniform float u_min_roughness;
 uniform vec3 u_background;      // sRGB
 
 uniform int u_light_count;
 uniform int u_is_point[MAX_LIGHTS];
-uniform int u_slot[MAX_LIGHTS];         // ShadowSystem.slot_of(i), -1 = no shadow
+uniform int u_slot[MAX_LIGHTS];         // -1 = no shadow
 uniform vec3 u_pos[MAX_LIGHTS];
 uniform vec3 u_dir[MAX_LIGHTS];
 uniform float u_cos_inner[MAX_LIGHTS];
 uniform float u_cos_outer[MAX_LIGHTS];
 uniform float u_intensity[MAX_LIGHTS];  // candela
-uniform vec3 u_light_rgb[MAX_LIGHTS];   // colour of the light (Kelvin), linear
+uniform vec3 u_light_rgb[MAX_LIGHTS];
 
 out vec4 frag_color;
 
-// --- Cook-Torrance terms (glTF 2.0, Appendix B) ------------------------------
+// --- Cook-Torrance (glTF 2.0, Appendix B) ---------------------------------
 
-// D: how many microfacets face H (GGX / Trowbridge-Reitz). alpha = roughness^2.
+// D: GGX normal distribution, alpha = roughness^2.
 float distribution_ggx(float NdotH, float alpha) {
     float a2 = alpha * alpha;
     float d = NdotH * NdotH * (a2 - 1.0) + 1.0;
     return a2 / (PI * d * d);
 }
 
-// G: microfacets hiding each other at grazing angles (Smith, Schlick-GGX,
-// k for direct light).
+// G: Smith / Schlick-GGX masking.
 float geometry_smith(float NdotV, float NdotL, float roughness) {
     float k = (roughness + 1.0) * (roughness + 1.0) / 8.0;
     float gv = NdotV / (NdotV * (1.0 - k) + k);
@@ -109,12 +98,11 @@ float geometry_smith(float NdotV, float NdotL, float roughness) {
     return gv * gl;
 }
 
-// F: more reflection at grazing angles (Schlick).
+// F: Schlick Fresnel.
 vec3 fresnel_schlick(float VdotH, vec3 F0) {
     return F0 + (1.0 - F0) * pow(1.0 - VdotH, 5.0);
 }
 
-// Light reflected towards V per lux arriving from L (units: 1/sr).
 vec3 brdf(vec3 N, vec3 V, vec3 L, vec3 albedo, float metallic, float roughness) {
     vec3 H = normalize(V + L);
     float NdotL = max(dot(N, L), 1e-4);
@@ -122,32 +110,24 @@ vec3 brdf(vec3 N, vec3 V, vec3 L, vec3 albedo, float metallic, float roughness) 
     float NdotH = max(dot(N, H), 0.0);
     float VdotH = max(dot(V, H), 0.0);
 
-    vec3 F0 = mix(vec3(0.04), albedo, metallic);  // dielectrics reflect 4%%
+    vec3 F0 = mix(vec3(0.04), albedo, metallic);
     float D = distribution_ggx(NdotH, roughness * roughness);
     float G = geometry_smith(NdotV, NdotL, roughness);
     vec3 F = fresnel_schlick(VdotH, F0);
 
     vec3 specular = D * G * F / (4.0 * NdotV * NdotL);
-    // What the surface reflected (F) does not enter it; metals have no diffuse.
     vec3 diffuse = (1.0 - F) * (1.0 - metallic) * albedo / PI;
     return diffuse + specular;
 }
 
-// --- Ambient (light bounced around the room) ---------------------------------
-//
-// The room around every point is treated as a big, soft environment whose
-// radiance is u_ambient_lx / PI (a uniform environment of radiance Le gives
-// an illuminance of PI * Le), a bit brighter from above (lit ceiling and
-// walls) than from below (floor, furniture).
+// --- Ambient ----------------------------------------------------------------
 
-// Environment radiance seen in direction D.
+// Radiance of the surrounding room seen in direction D (illuminance / PI).
 float environment(vec3 D) {
     return u_ambient_lx / PI * mix(AMBIENT_BELOW, AMBIENT_ABOVE, D.z * 0.5 + 0.5);
 }
 
-// Pre-integrated specular BRDF for an environment light: returns (scale, bias)
-// so that the reflected fraction is F0 * scale + bias (B. Karis, "Physically
-// Based Shading on Mobile", 2014: an analytic fit of the split-sum table).
+// Reflected fraction = F0 * x + y (Karis 2014, "Physically Based Shading on Mobile").
 vec2 environment_brdf(float roughness, float NdotV) {
     const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);
     const vec4 c1 = vec4(1.0, 0.0425, 1.04, -0.04);
@@ -161,14 +141,43 @@ vec3 ambient(vec3 N, vec3 V, vec3 albedo, float metallic, float roughness) {
     vec3 F0 = mix(vec3(0.04), albedo, metallic);
     vec2 ab = environment_brdf(roughness, NdotV);
     vec3 specular_fraction = F0 * ab.x + ab.y;
-    // Smooth surfaces reflect what is in the mirror direction; rough ones
-    // see the environment from all around (towards the normal).
     vec3 R = reflect(-V, N);
     vec3 towards = normalize(mix(R, N, roughness * roughness));
     vec3 specular = specular_fraction * environment(towards);
-    // What was reflected does not enter the surface; metals have no diffuse.
     vec3 diffuse = (1.0 - specular_fraction) * (1.0 - metallic) * albedo * environment(N);
     return diffuse + specular;
+}
+
+// --- To the screen ---------------------------------------------------------
+
+// ACES fit by S. Hill (matrices are column-major).
+vec3 tone_map_aces(vec3 color) {
+    const mat3 to_aces = mat3(
+        0.59719, 0.07600, 0.02840,
+        0.35458, 0.90834, 0.13383,
+        0.04823, 0.01566, 0.83777);
+    const mat3 from_aces = mat3(
+        1.60475, -0.10208, -0.00327,
+        -0.53108, 1.10813, -0.07276,
+        -0.07367, -0.00605, 1.07602);
+    vec3 v = to_aces * color;
+    vec3 a = v * (v + 0.0245786) - 0.000090537;
+    vec3 b = v * (0.983729 * v + 0.4329510) + 0.238081;
+    return clamp(from_aces * (a / b), 0.0, 1.0);
+}
+
+vec3 tone_map(vec3 radiance) {
+    vec3 exposed = radiance * u_exposure;
+    if (u_tone_mapping == 0) {
+        return tone_map_aces(exposed);
+    }
+    return 1.0 - exp(-exposed);
+}
+
+vec3 to_srgb(vec3 linear) {
+    vec3 low = linear * 12.92;
+    vec3 high = 1.055 * pow(linear, vec3(1.0 / 2.4)) - 0.055;
+    return mix(high, low, vec3(lessThanEqual(linear, vec3(0.0031308))));
 }
 
 // --- Main --------------------------------------------------------------------
@@ -177,21 +186,21 @@ void main() {
     ivec2 pixel = ivec2(gl_FragCoord.xy);
     vec4 normal_sample = texelFetch(u_gb_normal, pixel, 0);
     if (normal_sample.a < 0.5) {
-        frag_color = vec4(u_background, 1.0);  // nothing drawn here
+        frag_color = vec4(u_background, 1.0);
         return;
     }
     vec4 albedo_sample = texelFetch(u_gb_albedo, pixel, 0);
     vec4 material = texelFetch(u_gb_material, pixel, 0);
     vec3 albedo = albedo_sample.rgb;
     if (material.b > 0.5) {
-        // A luminaire's marker: its own colour, not lit, straight to sRGB.
-        frag_color = vec4(pow(albedo, vec3(1.0 / 2.2)), 1.0);
+        // Light marker: its own colour, unlit.
+        frag_color = vec4(to_srgb(clamp(albedo, 0.0, 1.0)), 1.0);
         return;
     }
     vec3 P = texelFetch(u_gb_position, pixel, 0).xyz;
     vec3 N = normalize(normal_sample.xyz);
     vec3 V = normalize(u_eye - P);
-    // Thin panels have one face only: light them from the side we see.
+    // Single-sided panels: light the side we see.
     if (dot(N, V) < 0.0) {
         N = -N;
     }
@@ -209,7 +218,7 @@ void main() {
         vec3 L = to_light * inversesqrt(dist2);
         float NdotL = dot(N, L);
         if (NdotL <= 0.0) {
-            continue;  // the light is behind the surface
+            continue;
         }
         float E = u_intensity[i] * NdotL / dist2;  // lux
         if (u_is_point[i] == 1) {
@@ -225,28 +234,19 @@ void main() {
     }
     radiance += ambient(N, V, albedo, metallic, roughness) * ao;
 
-    vec3 mapped = 1.0 - exp(-radiance * u_exposure);           // tone mapping
-    frag_color = vec4(pow(mapped, vec3(1.0 / 2.2)), 1.0);       // to sRGB
+    frag_color = vec4(to_srgb(tone_map(radiance)), 1.0);
 }
 """
 
 
 def is_gbuffer(value: Any) -> bool:
-    """Whether ``value`` has the four G-buffer textures this pass reads."""
     return all(
         isinstance(getattr(value, name, None), moderngl.Texture) for name in GBUFFER_ATTRIBUTES
     )
 
 
 class PBRShadingPass(RenderPass):
-    """Lights the G-buffer with ``frame.lights`` (metallic-roughness PBR).
-
-    Attributes:
-        exposure: Multiplies the radiance before the tone mapping (can be
-            changed at run time).
-        ambient_lx: The constant bounced light, in lux.
-        texture: The last image (RGBA8, sRGB), or None.
-    """
+    """Lights the G-buffer; ``exposure`` and ``tone_mapping`` can change at run time."""
 
     name = "PBR shading"
     implemented = True
@@ -255,6 +255,7 @@ class PBRShadingPass(RenderPass):
         super().__init__()
         self.shadow_pass = shadow_pass
         self.exposure = EXPOSURE
+        self.tone_mapping = TONE_MAPPINGS[0]
         self.ambient_lx = AMBIENT_LX
         self.ctx: Optional[moderngl.Context] = None
         self.program: Optional[moderngl.Program] = None
@@ -266,7 +267,7 @@ class PBRShadingPass(RenderPass):
         ctx = getattr(frame, "context", None)
         lights = list(getattr(frame, "lights", None) or ())[:MAX_LIGHTS]
         if ctx is None or not lights or not is_gbuffer(previous):
-            return previous  # no G-buffer yet, or nothing to light
+            return previous
         size = previous.normal.size
         self._prepare(ctx, size)
         program = self.program
@@ -275,8 +276,7 @@ class PBRShadingPass(RenderPass):
             getattr(previous, name).use(location=unit)
             program["u_gb_" + name].value = unit
 
-        # Shadows: always bind (every sampler needs a valid texture), but use
-        # the slots only while the shadow pass is on and up to date.
+        # Always bind (samplers need a texture); use the slots only if shadows are on.
         system = self.shadow_pass.system_for(ctx)
         system.bind(program, PCF_RADIUS)
         shadows_on = self.shadow_pass.enabled and len(system.maps) == len(lights)
@@ -285,6 +285,7 @@ class PBRShadingPass(RenderPass):
         _set(program, "u_eye", tuple(float(v) for v in frame.camera.eye))
         _set(program, "u_ambient_lx", float(self.ambient_lx))
         _set(program, "u_exposure", float(self.exposure))
+        _set(program, "u_tone_mapping", TONE_MAPPINGS.index(self.tone_mapping))
         _set(program, "u_min_roughness", MIN_ROUGHNESS)
         _set(program, "u_background", BACKGROUND)
 
@@ -295,16 +296,36 @@ class PBRShadingPass(RenderPass):
         self._triangle.render(moderngl.TRIANGLES, vertices=3)
         return self.texture
 
+    def settings(self) -> List[PassSetting]:
+        return [
+            PassSetting(
+                "Exposição",
+                lambda: "{:.3f}".format(self.exposure),
+                lambda: self._scale_exposure(1 / EXPOSURE_STEP),
+                lambda: self._scale_exposure(EXPOSURE_STEP),
+            ),
+            PassSetting(
+                "Tone mapping",
+                lambda: self.tone_mapping,
+                lambda: self._next_tone_mapping(-1),
+                lambda: self._next_tone_mapping(1),
+            ),
+        ]
+
+    def _scale_exposure(self, factor: float) -> None:
+        self.exposure = min(max(self.exposure * factor, 1e-3), 100.0)
+
+    def _next_tone_mapping(self, step: int) -> None:
+        index = TONE_MAPPINGS.index(self.tone_mapping)
+        self.tone_mapping = TONE_MAPPINGS[(index + step) % len(TONE_MAPPINGS)]
+
     def release(self) -> None:
         for item in (self._triangle, self._framebuffer, self.texture, self.program):
             if item is not None:
                 item.release()
         self._triangle = self._framebuffer = self.texture = self.program = None
 
-    # --- Helpers -------------------------------------------------------------
-
     def _prepare(self, ctx: moderngl.Context, size: Tuple[int, int]) -> None:
-        """Compile the program once; (re)create the image when the size changes."""
         if self.program is None:
             self.ctx = ctx
             self.program = ctx.program(
@@ -326,7 +347,6 @@ class PBRShadingPass(RenderPass):
             self._framebuffer = ctx.framebuffer(color_attachments=[self.texture])
 
     def _set_lights(self, lights: Sequence[Any], system) -> None:
-        """Every light as uniform arrays (see ``rendering.photometry``)."""
         rows = []
         for index, light in enumerate(lights):
             params = light_params(light)
@@ -351,14 +371,13 @@ class PBRShadingPass(RenderPass):
         for column, name in enumerate(names):
             uniform = self.program.get(name, None)
             if uniform is None:
-                continue  # the compiler removed it (unused)
+                continue
             values = [row[column] for row in rows]
-            values += [values[-1]] * (uniform.array_length - len(values))  # pad
+            values += [values[-1]] * (uniform.array_length - len(values))
             uniform.value = values
 
 
 def _set(program: moderngl.Program, name: str, value: Any) -> None:
-    """Set a uniform if the compiler kept it."""
     uniform = program.get(name, None)
     if uniform is not None:
         uniform.value = value

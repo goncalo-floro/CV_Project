@@ -1,29 +1,13 @@
-"""PBR sandbox: try the PBR shading pass without the rest of the application.
+"""PBR sandbox: the real PBR pass and shadows on a test G-buffer.
 
-The real G-buffer pass is not done yet (it belongs to another member of the
-group), so this script has its own *test* G-buffer: a few spheres and boxes
-with fixed materials, drawn into the four textures the PBR pass reads. The
-shading itself is the real one (``src/rendering/pbr_pass.py``), with the
-real shadow maps (``ShadowMapPass``) and real lights (``SpotLight`` /
-``PointLight`` in lumens and Kelvin).
-
-The scene: a floor and two walls, two rows of spheres (top row metal, bottom
-row plastic) going from smooth (left) to rough (right), a box, a spot light
-from the ceiling and a point light on the side.
-
-Run (from the project folder):
+Spheres from smooth (left) to rough (right), metal behind and plastic in
+front, lit by a spot and a point light.
 
     python sandbox/pbr_sandbox.py               # window
-    python sandbox/pbr_sandbox.py --png out.png # one image, no window
+    python sandbox/pbr_sandbox.py --png out.png # one image
 
-Window controls:
-    drag with the mouse      orbit        wheel   zoom
-    1 / 2                    spot / point light on and off
-    S                        shadows on and off
-    + / -                    exposure     [ / ]   flux of every light
-    K                        cycle colour temperature (2700 / 4000 / 6500 K)
-    V                        view: final / albedo / normal / metallic-roughness / position
-    Esc                      quit
+Controls: mouse drag orbit, wheel zoom, 1 / 2 spot / point light, S shadows,
++ / - exposure, [ / ] flux, K Kelvin, T tone mapping, V view, Esc quit.
 """
 
 import argparse
@@ -56,8 +40,6 @@ VIEWS = ("final", "albedo", "normal", "metallic-roughness", "position")
 
 @dataclass(eq=False)
 class Mesh:
-    """Triangles on the GPU with smooth (per-vertex) normals."""
-
     positions: moderngl.Buffer
     normals: moderngl.Buffer
     indices: moderngl.Buffer
@@ -76,7 +58,6 @@ def upload(ctx: moderngl.Context, positions, normals, indices) -> Mesh:
 
 
 def sphere_mesh(ctx: moderngl.Context, rings: int = 32, segments: int = 64) -> Mesh:
-    """Unit sphere: the normal of each vertex is its position."""
     positions, indices = [], []
     for r in range(rings + 1):
         theta = pi * r / rings
@@ -92,7 +73,7 @@ def sphere_mesh(ctx: moderngl.Context, rings: int = 32, segments: int = 64) -> M
 
 
 def box_mesh(ctx: moderngl.Context) -> Mesh:
-    """Unit cube from -1 to 1, 4 own vertices per face (flat normals)."""
+    """Cube from -1 to 1 with flat normals."""
     positions, normals, indices = [], [], []
     for axis in range(3):
         for sign in (-1.0, 1.0):
@@ -107,14 +88,14 @@ def box_mesh(ctx: moderngl.Context) -> Mesh:
                 normals.append(normal)
             quad = [start, start + 1, start + 2, start, start + 2, start + 3]
             if sign < 0:
-                quad = quad[::-1]  # keep counter-clockwise seen from outside
+                quad = quad[::-1]
             indices += quad
     return upload(ctx, positions, normals, indices)
 
 
 @dataclass(eq=False)
 class Material:
-    albedo: Tuple[float, float, float]  # LINEAR rgb
+    albedo: Tuple[float, float, float]  # linear
     metallic: float = 0.0
     roughness: float = 0.5
     emissive: bool = False
@@ -122,7 +103,7 @@ class Material:
 
 @dataclass(eq=False)
 class SceneObject:
-    """One thing in the scene. Also a ShadowCaster (positions, indices, model)."""
+    """Also a ShadowCaster (positions, indices, model)."""
 
     mesh: Mesh
     model: glm.mat4
@@ -139,7 +120,7 @@ class SceneObject:
 
 
 def srgb(r: int, g: int, b: int) -> Tuple[float, float, float]:
-    """A colour picked in sRGB (0-255), as the linear albedo the shading wants."""
+    """sRGB 0-255 -> linear."""
     def channel(c: float) -> float:
         c = c / 255.0
         return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
@@ -163,21 +144,21 @@ def build_scene(ctx: moderngl.Context) -> Tuple[List[SceneObject], Mesh, Mesh]:
         box(cube, (1.2, 0.6, 0.0), (2.0, 1.4, 0.75), Material(srgb(60, 90, 140), roughness=0.4)),
     ]
     count, radius = 6, 0.22
-    gold = (1.0, 0.71, 0.29)  # linear F0 of gold
+    gold = (1.0, 0.71, 0.29)
     plastic = srgb(200, 40, 40)
     for i in range(count):
         roughness = 0.05 + 0.95 * i / (count - 1)
         x = -1.6 + i * 0.55
         for y, material in (
-            (1.6, Material(gold, metallic=1.0, roughness=roughness)),   # back row: metal
-            (0.9, Material(plastic, metallic=0.0, roughness=roughness)),  # front row: plastic
+            (1.6, Material(gold, metallic=1.0, roughness=roughness)),
+            (0.9, Material(plastic, metallic=0.0, roughness=roughness)),
         ):
             model = glm.translate(glm.vec3(x, y, radius)) * glm.scale(glm.vec3(radius))
             objects.append(SceneObject(sphere, model, material))
     return objects, sphere, cube
 
 
-# --- Test G-buffer (stands in for the real one) ---------------------------------
+# --- Test G-buffer ----------------------------------------------------------
 
 _GB_VERTEX = """
 #version 330 core
@@ -203,10 +184,10 @@ uniform vec3 u_albedo;
 uniform float u_metallic;
 uniform float u_roughness;
 uniform float u_emissive;
-layout(location = 0) out vec4 o_albedo;    // rgb linear, a = AO
-layout(location = 1) out vec4 o_normal;    // xyz world, a = 1 (geometry)
-layout(location = 2) out vec4 o_material;  // metallic, roughness, emissive
-layout(location = 3) out vec4 o_position;  // xyz world
+layout(location = 0) out vec4 o_albedo;
+layout(location = 1) out vec4 o_normal;
+layout(location = 2) out vec4 o_material;
+layout(location = 3) out vec4 o_position;
 void main() {
     o_albedo = vec4(u_albedo, 1.0);
     o_normal = vec4(normalize(v_normal), 1.0);
@@ -217,8 +198,6 @@ void main() {
 
 
 class TestGBuffer:
-    """The four textures ``PBRShadingPass`` reads, drawn from SceneObjects."""
-
     def __init__(self, ctx: moderngl.Context, size: Tuple[int, int]) -> None:
         self.ctx = ctx
         self.program = ctx.program(vertex_shader=_GB_VERTEX, fragment_shader=_GB_FRAGMENT)
@@ -237,7 +216,7 @@ class TestGBuffer:
         ctx = self.ctx
         self.framebuffer.use()
         ctx.viewport = (0, 0, *self.albedo.size)
-        self.framebuffer.clear(0.0, 0.0, 0.0, 0.0, depth=1.0)  # normal.a = 0: background
+        self.framebuffer.clear(0.0, 0.0, 0.0, 0.0, depth=1.0)
         ctx.enable(moderngl.DEPTH_TEST)
         ctx.disable(moderngl.CULL_FACE | moderngl.BLEND)
         self.program["u_view_proj"].write(view_proj.to_bytes())
@@ -263,7 +242,7 @@ class TestGBuffer:
         return vao
 
 
-# --- Camera, lights and the frame -----------------------------------------------
+# --- Camera, lights and frame -----------------------------------------------
 
 
 @dataclass
@@ -320,7 +299,6 @@ def make_lights(settings: Settings) -> list:
 
 
 def markers(cube: Mesh, lights) -> List[SceneObject]:
-    """A small glowing cube at every light (not a shadow caster)."""
     from rendering.photometry import light_params
 
     result = []
@@ -332,8 +310,6 @@ def markers(cube: Mesh, lights) -> List[SceneObject]:
 
 
 class Sandbox:
-    """Scene + passes; ``render()`` gives the texture to show."""
-
     def __init__(self, ctx: moderngl.Context, size: Tuple[int, int]) -> None:
         self.ctx = ctx
         self.size = size
@@ -351,8 +327,8 @@ class Sandbox:
             lights=lights,
             size=self.size,
             camera=self.camera,
-            shadow_casters=self.objects,  # markers are left out: they would block their own light
-            casters_version=0,            # the sandbox's objects never move
+            shadow_casters=self.objects,  # not the markers: they would block their light
+            casters_version=0,
         )
         self.shadow_pass.run(frame, None)
         self.gbuffer.render(self.objects + markers(self.cube, lights), self.camera.view_proj(self.size))
@@ -360,7 +336,7 @@ class Sandbox:
         return image if isinstance(image, moderngl.Texture) else self.gbuffer.albedo
 
 
-# --- Showing a texture ---------------------------------------------------------------
+# --- Display ----------------------------------------------------------------
 
 _SHOW_VERTEX = """
 #version 330 core
@@ -376,7 +352,7 @@ _SHOW_FRAGMENT = """
 #version 330 core
 in vec2 v_uv;
 uniform sampler2D u_image;
-uniform int u_mode;  // 0 as is, 1 linear -> sRGB, 2 normal, 3 metallic/roughness, 4 position
+uniform int u_mode;  // index in VIEWS
 out vec4 frag_color;
 void main() {
     vec4 c = texture(u_image, v_uv);
@@ -391,7 +367,6 @@ void main() {
 
 
 def show_texture(sandbox: Sandbox) -> Tuple[moderngl.Texture, int]:
-    """The texture of the current view and how to display it."""
     view = VIEWS[sandbox.settings.view]
     final = sandbox.render()
     if view == "albedo":
@@ -405,7 +380,7 @@ def show_texture(sandbox: Sandbox) -> Tuple[moderngl.Texture, int]:
     return final, 0
 
 
-# --- Entry points ----------------------------------------------------------------------
+# --- Entry points -----------------------------------------------------------
 
 
 def save_png(path: str) -> None:
@@ -473,6 +448,8 @@ def run_window() -> None:
                     s.flux_scale /= 1.25
                 elif key == pygame.K_k:
                     s.kelvin_index = (s.kelvin_index + 1) % len(KELVINS)
+                elif key == pygame.K_t:
+                    sandbox.pbr.settings()[1].increase()
                 elif key == pygame.K_v:
                     s.view = (s.view + 1) % len(VIEWS)
 
@@ -487,12 +464,13 @@ def run_window() -> None:
         pygame.display.flip()
         pygame.display.set_caption(
             "PBR sandbox | vista: {} | spot {} | ponto {} | sombras {} | exposição {:.3f} | "
-            "fluxo x{:.2f} | {:.0f} K | {:.0f} fps".format(
+            "{} | fluxo x{:.2f} | {:.0f} K | {:.0f} fps".format(
                 VIEWS[s.view],
                 "on" if s.spot_on else "off",
                 "on" if s.point_on else "off",
                 "on" if sandbox.shadow_pass.enabled else "off",
                 sandbox.pbr.exposure,
+                sandbox.pbr.tone_mapping,
                 s.flux_scale,
                 KELVINS[s.kelvin_index],
                 clock.get_fps(),

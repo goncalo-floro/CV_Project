@@ -20,8 +20,8 @@ disabled pass is skipped and the next one receives the previous output
 unchanged.
 
 Implemented so far: the shadow maps (``rendering.shadow_pass``), the PBR
-shading (``rendering.pbr_pass``, which waits for a G-buffer in ``previous``)
-and, until the G-buffer exists, a provisional image with the luminaires' direct
+shading (``rendering.pbr_pass``, waiting for a G-buffer) and, until the
+G-buffer exists, a provisional image with the luminaires' direct
 light and shadows (``rendering.direct_light_pass``). Both need lights in
 the frame (``Frame.lights``); without them they do nothing.
 
@@ -38,7 +38,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from time import perf_counter
-from typing import TYPE_CHECKING, Any, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Callable, List, Optional, Sequence, Tuple
 
 if TYPE_CHECKING:
     import moderngl
@@ -61,6 +61,16 @@ class Frame:
     lights: Sequence[Any] = ()
 
 
+@dataclass
+class PassSetting:
+    """A value of a pass the panel shows with "-" / "+" buttons."""
+
+    label: str
+    value: Callable[[], str]
+    decrease: Callable[[], None]
+    increase: Callable[[], None]
+
+
 class RenderPass:
     """One stage of the pipeline.
 
@@ -78,6 +88,9 @@ class RenderPass:
 
     def run(self, frame: Frame, previous: Any) -> Any:
         return previous
+
+    def settings(self) -> List[PassSetting]:
+        return []
 
 
 class GBufferPass(RenderPass):

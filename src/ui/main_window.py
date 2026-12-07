@@ -186,7 +186,8 @@ class MainWindow:
             self.pipeline_panel.draw(screen, layout.sidebar, pipeline)
             controls = (
                 "WASD / setas: andar   Shift: correr   Rato: olhar   "
-                "Esc: soltar o rato   Clique na vista: prender o rato"
+                "Esc: soltar o rato   Clique na vista: prender o rato   "
+                "G: vista G-buffer"
             )
         else:
             self.sidebar.draw(

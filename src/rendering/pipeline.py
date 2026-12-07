@@ -128,8 +128,10 @@ class RenderPipeline:
     passes: List[RenderPass] = field(default_factory=_default_passes)
     last_reports: List[PassReport] = field(default_factory=list)
     debug_mode: int = 0  # index into rendering.gbuffer.MODES
-    # Whether the last run gave an image (otherwise the preview is shown).
+    # Whether the last run gave an image (otherwise the preview is shown),
+    # and whether that image is the G-buffer debug view.
     last_image_is_pipeline: bool = False
+    last_image_is_debug_view: bool = False
     _debug_view: Optional[Any] = field(default=None, repr=False)
 
     def run(self, frame: Frame) -> Optional[Any]:
@@ -157,7 +159,8 @@ class RenderPipeline:
                     getattr(render_pass, "error", None),
                 )
             )
-        if isinstance(output, GBuffer):
+        self.last_image_is_debug_view = isinstance(output, GBuffer)
+        if self.last_image_is_debug_view:
             if self._debug_view is None:
                 self._debug_view = GBufferDebugView(output.ctx)
             output = self._debug_view.render(output, self.debug_mode)

@@ -52,6 +52,8 @@ class GBufferPass(RenderPass):
 
     name = "G-buffer (deferred)"
     implemented = True
+    # The pipeline panel shows the debug view's mode on this pass's row.
+    has_debug_view = True
 
     def __init__(self, shadow_pass: ShadowMapPass) -> None:
         super().__init__()

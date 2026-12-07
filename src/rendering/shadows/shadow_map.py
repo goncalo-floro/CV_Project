@@ -1,0 +1,74 @@
+"""Shadow map of ONE spot light: a depth texture plus the framebuffer that
+renders into it ("the depth photograph taken from the lamp").
+
+Guide for this file: docs/sombras/01_etapa1.md (passos 7 and 8).
+"""
+
+from typing import Iterable, Tuple
+
+import glm
+import moderngl
+
+from ._resources import load_shader
+from .caster_drawer import CasterDrawer
+from .casters import ShadowCaster
+from .lights import SpotLight, spot_texel_size, spot_view_projection
+
+DEFAULT_RESOLUTION = 1024  # texels per side (00_teoria.md, section 6)
+
+
+class SpotShadowMap:
+    """Depth texture + framebuffer for one spot light.
+
+    Attributes:
+        depth_texture: The shadow map itself. Other passes read it.
+        light_view_projection: The world -> light clip matrix used in the last
+            :meth:`render`. The lighting pass needs exactly the same matrix to
+            find where a point falls in the map.
+    """
+
+    def __init__(
+        self, ctx: moderngl.Context, resolution: int = DEFAULT_RESOLUTION
+    ) -> None:
+        self.ctx = ctx
+        self.resolution = resolution
+        # Given: compile the depth-pass shaders (shaders/depth.vert/.frag).
+        self.program = ctx.program(
+            vertex_shader=load_shader("depth.vert"),
+            fragment_shader=load_shader("depth.frag"),
+        )
+        self.depth_texture, self.framebuffer = self._create_framebuffer()
+        self.light_view_projection = glm.mat4(1.0)
+        self.texel_size = 0.0
+        self.cull_front_faces = True
+        self.drawer = CasterDrawer(ctx, self.program)
+
+    def _create_framebuffer(self) -> Tuple[moderngl.Texture, moderngl.Framebuffer]:
+        """Create the square depth texture and a depth-only framebuffer.
+
+        Kept in its own method so that adding colour attachments later (e.g.
+        reflective shadow maps) is a local change."""
+        size = (self.resolution, self.resolution)
+        depth_texture = self.ctx.depth_texture(size)
+        depth_texture.compare_func = "<="
+        depth_texture.filter = (moderngl.LINEAR, moderngl.LINEAR)
+        depth_texture.repeat_x = False
+        depth_texture.repeat_y = False
+        framebuffer = self.ctx.framebuffer(depth_attachment=depth_texture)
+        return depth_texture, framebuffer
+
+    def render(self, light: SpotLight, casters: Iterable[ShadowCaster]) -> None:
+        """Draw every caster's depth, seen from ``light``, into the texture."""
+        self.light_view_projection = spot_view_projection(light)
+        self.texel_size = spot_texel_size(light, self.resolution)
+        self.framebuffer.use()
+        self.framebuffer.clear(depth=1.0)
+        self.program['u_light_vp'].write(self.light_view_projection)
+        self.drawer.draw(casters, self.cull_front_faces)
+
+    def release(self) -> None:
+        """Given: free the GPU objects (call when the light is removed)."""
+        self.drawer.release()
+        self.framebuffer.release()
+        self.depth_texture.release()
+        self.program.release()

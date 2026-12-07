@@ -119,6 +119,7 @@ class MainWindow:
         show_warnings: bool = True,
         first_person: Optional[FirstPersonCamera] = None,
         pipeline: Optional[RenderPipeline] = None,
+        mouse_locked: bool = False,
     ) -> None:
         """Draw the 2D interface of one frame (everything but the 3D view,
         whose rectangle is left transparent; see :meth:`draw_view`).
@@ -136,6 +137,8 @@ class MainWindow:
                 ``None`` in the editor.
             pipeline: The render pipeline, whose passes are listed in
                 first-person mode.
+            mouse_locked: In first person, whether the mouse is captured
+                (otherwise a hint says how to capture it again).
         """
         layout = self.layout(screen.get_size())
         # Header.
@@ -169,6 +172,10 @@ class MainWindow:
             self._draw_room_summary(screen, panel, room)
             # A hole in the interface: the 3D view drawn below shows here.
             screen.fill(TRANSPARENT, layout.room_area)
+            if first_person is not None and not mouse_locked:
+                self._draw_hint(
+                    screen, layout.room_area, "Clica na vista para controlar a câmara"
+                )
         else:
             message = self.body_font.render(
                 "Abre um ficheiro DXF para visualizar a sala.", True, SUBTITLE_COLOR
@@ -177,9 +184,14 @@ class MainWindow:
 
         if first_person is not None and pipeline is not None:
             self.pipeline_panel.draw(screen, layout.sidebar, pipeline)
-            controls = "WASD / setas: andar   Shift: correr   Arrastar: olhar"
+            controls = (
+                "WASD / setas: andar   Shift: correr   Rato: olhar   "
+                "Esc: soltar o rato   Clique na vista: prender o rato"
+            )
         else:
-            self.sidebar.draw(screen, layout.sidebar, editor.selected)
+            self.sidebar.draw(
+                screen, layout.sidebar, editor.selected, editor.selection_note()
+            )
             controls = (
                 "Direito: orbitar   Roda: zoom   R: repor vista   "
                 "C: paredes   Q/E: rodar   Delete: apagar"
@@ -226,7 +238,11 @@ class MainWindow:
                 return
             pieces = editor.layout.items if editor.layout else []
             renderer.draw_first_person(
-                room, area, first_person, [FurnitureView(item) for item in pieces]
+                room,
+                area,
+                first_person,
+                [FurnitureView(item) for item in pieces],
+                editor.light_views(),
             )
         else:
             renderer.draw_orbit(
@@ -236,7 +252,16 @@ class MainWindow:
                 editor.views(),
                 self.cut_walls,
                 editor.player_view(),
+                editor.light_views(),
             )
+
+    def _draw_hint(self, screen: pygame.Surface, area: pygame.Rect, text: str) -> None:
+        """A short message on a dark, half-transparent label, centred over
+        the 3D view."""
+        label = self.body_font.render(text, True, TEXT_COLOR)
+        box = label.get_rect(center=area.center).inflate(28, 16)
+        pygame.draw.rect(screen, (16, 19, 26, 190), box, border_radius=8)
+        screen.blit(label, label.get_rect(center=box.center))
 
     def _draw_button(
         self,
@@ -249,7 +274,7 @@ class MainWindow:
         """Draw a rounded button, lighter while the mouse is over it."""
         button_color = (
             hover_color
-            if rect.collidepoint(pygame.mouse.get_pos())
+            if pygame.mouse.get_visible() and rect.collidepoint(pygame.mouse.get_pos())
             else color
         )
         pygame.draw.rect(screen, button_color, rect, border_radius=8)

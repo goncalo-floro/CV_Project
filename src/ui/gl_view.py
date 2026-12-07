@@ -30,7 +30,7 @@ transposed when written to the shaders, which expect column-major data.
 
 from __future__ import annotations
 
-from math import cos, sin
+from math import cos, radians, sin, tan
 from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Tuple
 
 import moderngl
@@ -44,6 +44,7 @@ from .room_view import (
     FLOOR_COLOR,
     FLOOR_OUTLINE_COLOR,
     FurnitureView,
+    LightView,
     Panel,
     PlayerView,
     RoomGeometry,
@@ -334,13 +335,14 @@ class GLRenderer:
         furniture: Sequence[FurnitureView] = (),
         cut_walls: bool = False,
         player: Optional[PlayerView] = None,
+        lights: Sequence[LightView] = (),
     ) -> None:
         """The editor's view: orthographic, orbiting around the room.
 
         ``furniture`` lists the pieces with their highlight style; with
         ``cut_walls`` the walls facing the camera (and the interior walls)
         are drawn :data:`room_view.CUT_WALL_HEIGHT` tall; ``player`` is the
-        person's circle on the floor.
+        person's circle on the floor; ``lights`` are the lights' markers.
         """
         if room.wall_height <= 0 or area.width <= 0 or area.height <= 0:
             return
@@ -378,6 +380,7 @@ class GLRenderer:
             )
             floor_lines.append(_line(np.array([(player.x, player.y, 0.005), tip]), player.color))
         self._draw_lines(floor_lines, view_projection)
+        light_boxes = self._draw_lights(lights, view_projection)
 
         self._draw_translucent(meshes, furniture, view_projection, player)
 
@@ -388,6 +391,7 @@ class GLRenderer:
             if view_.box_color is not None:
                 corners = np.array(view_.item.box_corners())
                 boxes.append(_line(corners[np.array(_BOX_EDGES).ravel()], view_.box_color))
+        boxes += light_boxes
         if boxes:
             self.ctx.disable(moderngl.DEPTH_TEST)
             self._draw_lines(boxes, view_projection)
@@ -398,6 +402,7 @@ class GLRenderer:
         area: pygame.Rect,
         camera: FirstPersonCamera,
         furniture: Sequence[FurnitureView] = (),
+        lights: Sequence[LightView] = (),
     ) -> None:
         """The view from the eyes of the person: perspective, full-height
         walls and a ceiling."""
@@ -412,6 +417,7 @@ class GLRenderer:
         meshes = self._room_meshes(geometry)
         self._draw_opaque(meshes, view_projection)
         self._draw_furniture(furniture, view_projection, glass=False)
+        self._draw_lights(lights, view_projection)
         self._draw_translucent(meshes, furniture, view_projection, None)
 
     # --- Helpers -----------------------------------------------------------
@@ -447,6 +453,41 @@ class GLRenderer:
         _set_matrix(self.line["mvp"], view_projection)
         mesh.render()
         mesh.release()
+
+    def _draw_lights(
+        self, lights: Sequence[LightView], view_projection: np.ndarray
+    ) -> List[np.ndarray]:
+        """Each light: a small unshaded diamond in its colour, a line down
+        to what it stands on, and for a spot the circle its cone's fully
+        lit core makes on that surface (inner angle: the outer one often
+        reaches past the walls). Returns the selection boxes, drawn later
+        on top."""
+        if not lights:
+            return []
+        markers, lines, boxes = [], [], []
+        for view in lights:
+            light = view.light
+            x, y, z = light.position
+            base = light.floor_point[2] + _LIFT
+            markers.append(_diamond((x, y, z), view.color))
+            lines.append(_line(np.array([(x, y, z), (x, y, base)]), view.color))
+            if light.kind == "spot" and z > base:
+                ring = _circle_points(x, y, (z - base) * tan(radians(light.inner_angle_deg)))
+                ring[:, 2] = base
+                lines.append(_line(_segments(np.vstack((ring, ring[:1]))), view.color))
+            if view.box_color is not None:
+                corners = np.array(light.box_corners())
+                boxes.append(_line(corners[np.array(_BOX_EDGES).ravel()], view.box_color))
+        self.ctx.enable(moderngl.DEPTH_TEST)
+        self.ctx.disable(moderngl.BLEND)
+        mesh = _Mesh(self.ctx, self.solid, _stack(markers, 10), _SOLID_FORMAT, moderngl.TRIANGLES)
+        _set_matrix(self.solid["mvp"], view_projection)
+        _set_matrix(self.solid["model"], _IDENTITY)
+        self.solid["tint"].value = (0.0, 0.0, 0.0, 0.0)
+        mesh.render()
+        mesh.release()
+        self._draw_lines(lines, view_projection)
+        return boxes
 
     def _draw_furniture(
         self, furniture: Sequence[FurnitureView], view_projection: np.ndarray, glass: bool
@@ -583,6 +624,23 @@ def _fan(corners: np.ndarray, normal, color, alpha) -> np.ndarray:
         for index in range(1, len(corners) - 1)
     ]
     return _vertices(np.array(triangles).reshape(-1, 3), normal, color, alpha)
+
+
+_DIAMOND_SIZE = 0.07  # metres from the centre of a light's marker to a tip
+
+
+def _diamond(centre: Sequence[float], color: Sequence[int]) -> np.ndarray:
+    """Triangles of a small octahedron (a light's marker), unshaded: a
+    zero normal tells the solid program not to shade it, so it looks lit."""
+    cx, cy, cz = centre
+    s = _DIAMOND_SIZE
+    tips = [(cx + s, cy, cz), (cx, cy + s, cz), (cx - s, cy, cz), (cx, cy - s, cz)]
+    top, bottom = (cx, cy, cz + s), (cx, cy, cz - s)
+    triangles = []
+    for index in range(4):
+        a, b = tips[index], tips[(index + 1) % 4]
+        triangles += [a, b, top, b, a, bottom]
+    return _vertices(np.array(triangles), (0.0, 0.0, 0.0), color, 255)
 
 
 def _segments(polyline: np.ndarray) -> np.ndarray:

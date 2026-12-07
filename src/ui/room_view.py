@@ -423,7 +423,11 @@ def _interior_joins(room: RoomPlan) -> List[Tuple[Tuple[bool, float], Tuple[bool
                 continue
             joined = True
             # An L corner: near an end of a wall that is not parallel.
-            across = abs(float(np.cross(direction, (b - a) / max(np.linalg.norm(b - a), 1e-12))))
+            other_dir = (b - a) / max(np.linalg.norm(b - a), 1e-12)
+            # 2D cross product (z only): |sin| of the angle between both walls.
+            # Written out because np.cross no longer accepts 2D vectors
+            # (deprecated in NumPy 2.0).
+            across = abs(float(direction[0] * other_dir[1] - direction[1] * other_dir[0]))
             at_end = min(np.linalg.norm(point - a), np.linalg.norm(point - b)) <= half + _JOIN_TOLERANCE
             if at_end and across > 0.5:
                 extra = max(extra, half)
@@ -478,6 +482,22 @@ class PlayerView:
         self.x, self.y, self.yaw = x, y, yaw
         self.radius = radius
         self.color = color
+
+
+class LightView:
+    """How to draw one light (a ``scene.luminaires.PlacedLight``).
+
+    Args:
+        light: The light (its ``position``, ``floor_point``, ``kind``...).
+        color: Colour of its marker.
+        box_color: Colour of the box drawn around it on top (selection,
+            or green / red while it is dragged), or ``None``.
+    """
+
+    def __init__(self, light, color: _Color, box_color: Optional[_Color] = None) -> None:
+        self.light = light
+        self.color = color
+        self.box_color = box_color
 
 
 _PLAYER_SEGMENTS = 24  # straight pieces of the circle

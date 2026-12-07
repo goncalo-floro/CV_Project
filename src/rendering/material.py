@@ -20,7 +20,7 @@ unit uniform               content (missing texture -> default)
 Scalar uniforms: ``u_base_color_factor`` (vec4, linear), ``u_metallic``,
 ``u_roughness``, ``u_normal_scale``, ``u_occlusion_strength`` and
 ``u_alpha_cutoff`` (fragments with alpha below it are discarded; 0 keeps
-everything).
+everything), plus ``u_has_normal_tex`` (bool).
 """
 
 from __future__ import annotations
@@ -122,6 +122,9 @@ class Material:
         _set(program, "u_alpha_cutoff", float(self.effective_alpha_cutoff))
         _set(program, "u_normal_scale", float(self.normal_scale))
         _set(program, "u_occlusion_strength", float(self.occlusion_strength))
+        # Without a normal map the shader keeps the mesh normal (and skips
+        # building a tangent frame from UVs the mesh may not have).
+        _set(program, "u_has_normal_tex", self.normal_tex is not None)
 
         slots = (
             ("u_base_color_tex", UNIT_BASE_COLOR, self.base_color_tex, True, textures.white),

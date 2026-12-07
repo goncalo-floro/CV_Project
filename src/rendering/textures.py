@@ -3,7 +3,8 @@
 Textures are plain RGBA8 with mipmaps, trilinear filtering and REPEAT
 wrapping (glTF UVs may leave 0..1). Colour textures stay sRGB-encoded in
 memory: the G-buffer shader converts the base colour to linear itself
-(``pow(c, 2.2)``), so no sRGB texture format is needed.
+(exact sRGB curve, as ``gpu_scene._srgb_to_linear``), so no sRGB texture
+format is needed.
 
 Orientation: trimesh flips V when loading glTF (``v = 1 - v_gltf``), so
 image row 0 (the top) is at ``v = 1`` (see ``scene.catalog._face_colors``).

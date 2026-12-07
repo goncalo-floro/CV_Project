@@ -1,13 +1,17 @@
 """PBR material (glTF metallic-roughness) as seen by the G-buffer shader.
 
 A :class:`Material` holds the factors and the (optional) textures of one
-glTF material, or of a flat-coloured room surface. :meth:`Material.bind`
-sets the shader uniforms and binds the textures to fixed units:
+glTF material. Room surfaces use a plain ``Material(metallic=0,
+roughness=...)`` without textures: their colour comes from the per-vertex
+colours of ``gpu_scene`` (already linear). :meth:`Material.bind` sets the
+shader uniforms and binds the textures to fixed units:
 
 ==== ===================== ============================================
 unit uniform               content (missing texture -> default)
 ==== ===================== ============================================
-0    ``u_base_color_tex``  sRGB base colour, alpha (white)
+0    ``u_base_color_tex``  sRGB base colour, alpha (white); the shader
+                           decodes it with the exact sRGB curve (same as
+                           ``gpu_scene._srgb_to_linear``)
 1    ``u_mr_tex``          G = roughness, B = metallic (white)
 2    ``u_normal_tex``      tangent-space normal map (flat +Z)
 3    ``u_occlusion_tex``   R = ambient occlusion (white)
@@ -64,29 +68,6 @@ class Material:
     @property
     def effective_alpha_cutoff(self) -> float:
         return self.alpha_cutoff if self.alpha_mode == MASK else 0.0
-
-    @classmethod
-    def flat(
-        cls,
-        rgb: Tuple[int, int, int],
-        roughness: float = 0.85,
-        metallic: float = 0.0,
-        double_sided: bool = False,
-        name: str = "",
-    ) -> "Material":
-        """Untextured material of an sRGB 0-255 colour (room surfaces).
-
-        The factor is converted to linear here, since only texture samples
-        are decoded in the shader.
-        """
-        linear = tuple(srgb_to_linear(c / 255.0) for c in rgb)
-        return cls(
-            base_color_factor=(*linear, 1.0),
-            metallic=metallic,
-            roughness=roughness,
-            double_sided=double_sided,
-            name=name,
-        )
 
     @classmethod
     def from_trimesh(cls, material: Any) -> "Material":
@@ -152,11 +133,6 @@ class Material:
             texture = fallback if image is None else textures.from_pil(image, srgb)
             texture.use(location=unit)
             _set(program, uniform, unit)
-
-
-def srgb_to_linear(c: float) -> float:
-    """Same approximation as the shader (gamma 2.2)."""
-    return float(c) ** 2.2
 
 
 def _set(program: "moderngl.Program", name: str, value: Any) -> None:

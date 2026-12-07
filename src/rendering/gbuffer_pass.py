@@ -1,0 +1,189 @@
+"""G-buffer pass of the render pipeline (``pipeline.RenderPipeline``).
+
+Draws the scene once from the camera into a :class:`rendering.gbuffer.GBuffer`
+(colour, normal, position and material per pixel) and returns it. Later
+passes (PBR shading) light it; until they exist, the pipeline shows one of
+its attachments (``rendering.gbuffer.GBufferDebugView``).
+
+The geometry is the shadow pass's :class:`rendering.gpu_scene.GpuScene`
+(``ShadowMapPass.scene_for``), so what is lit is exactly what casts the
+shadows. What is drawn:
+
+* every room object with a ``material`` (walls, floor, ceiling); window
+  glass has none and is left out (translucency cannot go into a G-buffer);
+* the furniture. For now its simplified catalogue mesh (flat colours) with
+  :data:`FURNITURE_MATERIAL`, until the detailed glTF meshes with their PBR
+  textures are on the GPU (plan step 3).
+"""
+
+from typing import Any, Dict, Optional, Tuple
+
+import moderngl
+import numpy as np
+
+from .gbuffer import GBuffer, load_shader
+from .gpu_scene import GpuMesh, GpuScene, SceneObject, column_major
+from .material import Material
+from .pipeline import RenderPass
+from .shadow_pass import ShadowMapPass
+from .textures import TextureCache
+
+# Stand-in for the furniture's glTF materials (plan step 3): not metal,
+# somewhat matte. The colour comes from the mesh's per-face colours.
+FURNITURE_MATERIAL = Material(metallic=0.0, roughness=0.6, name="furniture")
+
+
+class _Area:
+    """Width and height, as ``FirstPersonCamera.projection_matrix`` expects
+    from a ``pygame.Rect`` (so this module does not need pygame)."""
+
+    def __init__(self, size: Tuple[int, int]) -> None:
+        self.width, self.height = size
+
+
+class GBufferPass(RenderPass):
+    """Fills the G-buffer from ``frame.camera``; returns the :class:`GBuffer`.
+
+    Attributes:
+        gbuffer: The render targets (None until the first run).
+        error: Why the pass could not start (e.g. a shader that does not
+            compile), or None. While set, the pass hands ``previous`` on.
+    """
+
+    name = "G-buffer (deferred)"
+    implemented = True
+
+    def __init__(self, shadow_pass: ShadowMapPass) -> None:
+        super().__init__()
+        self.shadow_pass = shadow_pass
+        self.ctx: Optional[moderngl.Context] = None
+        self.program: Optional[moderngl.Program] = None
+        self.textures: Optional[TextureCache] = None
+        self.gbuffer: Optional[GBuffer] = None
+        self.error: Optional[str] = None
+        self._vaos: Dict[Tuple[int, int], moderngl.VertexArray] = {}
+        self._scene: Optional[GpuScene] = None  # the scene the VAOs belong to
+
+    def run(self, frame: Any, previous: Any) -> Any:
+        ctx = getattr(frame, "context", None)
+        width, height = frame.size
+        if ctx is None or width <= 0 or height <= 0:
+            return previous
+        if self.program is None:
+            try:
+                self._prepare(ctx)
+            except Exception as error:  # noqa: BLE001 - shown in the panel
+                self.error = str(error)
+                return previous
+        projection = frame.camera.projection_matrix(_Area((width, height)))
+        if projection is None:
+            return previous
+
+        scene = self.shadow_pass.scene_for(frame)
+        if scene is not self._scene:  # another room: old vertex arrays are stale
+            self._release_vaos()
+            self._scene = scene
+
+        gbuffer = self.gbuffer
+        gbuffer.ensure_size((width, height))
+        gbuffer.near, gbuffer.far = _near_far(projection)
+        gbuffer.use()  # also sets the viewport to the whole G-buffer
+        # The interface and other passes leave state behind: reset it.
+        ctx.scissor = None
+        ctx.polygon_offset = (0.0, 0.0)
+        ctx.disable(moderngl.BLEND)
+        ctx.enable(moderngl.DEPTH_TEST)
+        ctx.front_face = "ccw"
+        ctx.cull_face = "back"
+        gbuffer.clear()
+
+        self.program["u_view_proj"].write(
+            column_major(projection @ frame.camera.view_matrix())
+        )
+        for obj in scene.room_objects:
+            if obj.material is not None:
+                self._draw(obj, obj.mesh.shadow_indices, obj.material, cull=obj.mesh.closed)
+        for obj in scene.furniture_objects:
+            self._draw(obj, obj.mesh.shadow_indices, FURNITURE_MATERIAL, cull=obj.mesh.closed)
+
+        ctx.disable(moderngl.CULL_FACE)
+        # Wait for the GPU, so the time the pipeline measures is the real
+        # drawing time and not only the time to send the commands.
+        ctx.finish()
+        return gbuffer
+
+    def release(self) -> None:
+        self._release_vaos()
+        for item in (self.gbuffer, self.textures):
+            if item is not None:
+                item.release()
+        if self.program is not None:
+            self.program.release()
+        self.gbuffer = self.textures = self.program = None
+
+    # --- Helpers -------------------------------------------------------------
+
+    def _prepare(self, ctx: moderngl.Context) -> None:
+        """Compile the program and create the targets (first run)."""
+        self.ctx = ctx
+        self.program = ctx.program(
+            vertex_shader=load_shader("gbuffer.vert"),
+            fragment_shader=load_shader("gbuffer.frag"),
+        )
+        self.textures = TextureCache(ctx)
+        self.gbuffer = GBuffer(ctx)
+        self.error = None
+
+    def _draw(
+        self,
+        obj: SceneObject,
+        indices: Optional[moderngl.Buffer],
+        material: Material,
+        cull: bool,
+    ) -> None:
+        if indices is None:
+            return
+        if cull:
+            self.ctx.enable(moderngl.CULL_FACE)
+        else:  # open meshes and double-sided materials: both faces count
+            self.ctx.disable(moderngl.CULL_FACE)
+        self.program["u_model"].write(obj.model)
+        material.bind(self.program, self.textures)
+        self._vao(obj.mesh, indices).render(moderngl.TRIANGLES)
+
+    def _vao(self, mesh: GpuMesh, indices: moderngl.Buffer) -> moderngl.VertexArray:
+        """One vertex array per (mesh, index buffer), made on first use.
+
+        Meshes without texture coordinates (the room) leave ``in_uv``
+        unbound: the shader then reads (0, 0).
+        """
+        key = (id(mesh), id(indices))
+        vao = self._vaos.get(key)
+        if vao is None:
+            content = [
+                (mesh.positions, "3f", "in_position"),
+                (mesh.normals, "3f", "in_normal"),
+                (mesh.colors, "3f", "in_color"),
+            ]
+            if mesh.uvs is not None:
+                content.append((mesh.uvs, "2f", "in_uv"))
+            vao = self.ctx.vertex_array(
+                self.program, content, index_buffer=indices, index_element_size=4
+            )
+            self._vaos[key] = vao
+        return vao
+
+    def _release_vaos(self) -> None:
+        for vao in self._vaos.values():
+            vao.release()
+        self._vaos.clear()
+
+
+def _near_far(projection: np.ndarray) -> Tuple[float, float]:
+    """Near and far planes of an OpenGL perspective matrix (maths layout).
+
+    ``glm.perspective`` puts ``-(f+n)/(f-n)`` in row 2, column 2 and
+    ``-2fn/(f-n)`` in row 2, column 3; solving for ``n`` and ``f``.
+    """
+    a, b = float(projection[2, 2]), float(projection[2, 3])
+    return b / (a - 1.0), b / (a + 1.0)

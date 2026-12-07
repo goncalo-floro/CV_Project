@@ -46,6 +46,7 @@ class GBuffer:
             module docstring), ``None`` until the first ``ensure_size``.
         depth: The depth texture.
         framebuffer: Draws into all of them at once.
+        near, far: Camera planes of the last fill (to linearise ``depth``).
     """
 
     def __init__(self, ctx: moderngl.Context) -> None:
@@ -57,6 +58,10 @@ class GBuffer:
         self.material: Optional[moderngl.Texture] = None
         self.depth: Optional[moderngl.Texture] = None
         self.framebuffer: Optional[moderngl.Framebuffer] = None
+        # Near / far planes of the camera that last filled the buffer, so
+        # readers can turn ``depth`` back into metres (set by the pass).
+        self.near: float = 0.05
+        self.far: float = 200.0
 
     @property
     def colors(self) -> List[moderngl.Texture]:

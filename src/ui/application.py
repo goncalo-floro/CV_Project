@@ -169,8 +169,8 @@ def run() -> None:
     the arrow keys walk (Shift runs) and the mouse is captured: moving it
     looks around. ``Esc`` frees the mouse (to use the buttons and the
     pipeline panel); clicking the view captures it again.
-    The render pipeline runs every frame (its passes are placeholders for
-    now).
+    The render pipeline runs every frame; until the PBR pass exists its
+    image is one G-buffer attachment, and ``G`` shows the next one.
     """
     pygame.init()
     try:
@@ -265,6 +265,15 @@ def run() -> None:
                     if mouse_locked:
                         mouse_locked = False
                         _lock_mouse(False, layout.room_area.center)
+
+                # G in first person: show the next G-buffer attachment
+                # (albedo, normal, position, depth, material).
+                elif (
+                    event.type == pygame.KEYDOWN
+                    and event.key == pygame.K_g
+                    and first_person
+                ):
+                    pipeline.cycle_debug_mode()
 
                 # The keys below only edit furniture: not in first person
                 # (WASD / arrows are read every frame instead, see below).

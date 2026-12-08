@@ -3,9 +3,11 @@
 Each pass of ``rendering.pipeline.RenderPipeline`` is listed in order with
 an on / off switch (click the row to toggle it), its state ("por
 implementar" for the placeholders, "desligada" when switched off) and,
-once implemented, the time it took in the last frame. While no pass
-produces an image, a note says the view is the simple ModernGL preview.
+once implemented, the time it took in the last frame, or its error in red
+if it failed. The G-buffer row also names the attachment shown (key G).
 Under a pass, each of its ``settings()`` gets a line with "-" / "+".
+Below the list, a note says what the view shows: the G-buffer debug view,
+or the simple ModernGL preview when the pipeline produced no image.
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ if TYPE_CHECKING:
 ON_COLOR = (90, 200, 120)
 OFF_COLOR = (82, 94, 114)
 DISABLED_TEXT_COLOR = (120, 130, 146)
+ERROR_TEXT_COLOR = (235, 110, 110)
 _PADDING = 12
 _ROW_HEIGHT = 46
 _SWITCH_SIZE = (30, 16)
@@ -92,8 +95,15 @@ class PipelinePanel:
                 state, color = "por implementar", SELECTED_COLOR
             else:
                 report = reports.get(render_pass.name)
-                milliseconds = report.milliseconds if report else 0.0
-                state, color = "{:.1f} ms".format(milliseconds), ON_COLOR
+                if report is not None and report.error:
+                    state, color = "erro: {}".format(report.error), ERROR_TEXT_COLOR
+                else:
+                    milliseconds = report.milliseconds if report else 0.0
+                    state, color = "{:.1f} ms".format(milliseconds), ON_COLOR
+                    if getattr(render_pass, "has_debug_view", False):
+                        state += "   Vista: {}".format(pipeline.debug_mode_name)
+            # Leave room for the switch on the right.
+            state = self._fit(state, row.width - 16 - _SWITCH_SIZE[0] - 8)
             screen.blit(
                 self.small_font.render(state, True, color), (row.left + 8, row.top + 23)
             )
@@ -106,12 +116,26 @@ class PipelinePanel:
                 if render_pass.settings():
                     top += 6
 
-        if not any(p.enabled and p.implemented for p in pipeline.passes):
-            for line in ("Imagem atual: pré-visualização", "(ModernGL), sem a pipeline."):
-                screen.blit(
-                    self.small_font.render(line, True, SUBTITLE_COLOR), (left, top + 4)
-                )
-                top += 16
+        if pipeline.last_image_is_debug_view:
+            lines = (
+                "Imagem atual: G-buffer ({})".format(pipeline.debug_mode_name),
+                "G: mudar a vista",
+            )
+        elif not pipeline.last_image_is_pipeline:
+            lines = ("Imagem atual: pré-visualização", "(ModernGL), sem a pipeline.")
+        else:
+            lines = ()
+        for line in lines:
+            screen.blit(self.small_font.render(line, True, SUBTITLE_COLOR), (left, top + 4))
+            top += 16
+
+    def _fit(self, text: str, width: int) -> str:
+        """``text`` cut short with "…" so it fits in ``width`` pixels."""
+        if self.small_font.size(text)[0] <= width:
+            return text
+        while text and self.small_font.size(text + "…")[0] > width:
+            text = text[:-1]
+        return text + "…"
 
     def _draw_setting(self, screen, left: int, top: int, width: int, setting, mouse) -> None:
         text = "{}: {}".format(setting.label, setting.value())

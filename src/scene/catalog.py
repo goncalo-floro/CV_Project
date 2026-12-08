@@ -16,13 +16,18 @@ it, for packs that hold several objects in one scene). Loading an entry:
    light (it was needed when the preview was drawn on the CPU).
 
 The full-detail meshes and PBR textures are still in the glTF files for
-the render pipeline; only this preview mesh is simplified.
+the render pipeline; only this preview mesh is simplified. Each model
+remembers where it came from (``source``, ``node``) and how far it was moved
+in step 3 (``origin_offset``), so :func:`load_detailed_parts` can rebuild
+the full-detail meshes in exactly the same place. Every glTF file is read
+once (:func:`_load_scene` caches it) and shared by both loaders.
 """
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Any, List, Optional, Tuple
 
 import numpy as np
 import trimesh
@@ -67,6 +72,10 @@ class FurnitureModel:
         face_colors: ``(M, 3)`` RGB colour of each triangle (0-255).
         face_alpha: ``(M,)`` opacity of each triangle (255 = opaque).
         size: ``(width, depth, height)``: extent along X, Y and Z.
+        source: The glTF file it was loaded from (None if not from a file).
+        node: The node of that file it is made of (None = the whole file).
+        origin_offset: ``(3,)`` shift subtracted from the file's (Z-up)
+            coordinates to centre the footprint and put the base at z = 0.
     """
 
     id: str
@@ -76,6 +85,9 @@ class FurnitureModel:
     face_colors: np.ndarray
     face_alpha: np.ndarray
     size: Tuple[float, float, float]
+    source: Optional[Path] = None
+    node: Optional[str] = None
+    origin_offset: np.ndarray = field(default_factory=lambda: np.zeros(3))
 
     @property
     def half_extents(self) -> Tuple[float, float]:
@@ -102,28 +114,31 @@ def load_catalog(path: Path = CATALOG_PATH) -> Tuple[List[FurnitureModel], List[
 
     models: List[FurnitureModel] = []
     warnings: List[str] = []
-    scenes = {}  # each file is read once, even if several entries use it
     for entry in entries:
         name = entry.get("name") or entry.get("id") or "?"
         try:
-            file_path = path.parent / entry["file"]
-            if file_path not in scenes:
-                scenes[file_path] = trimesh.load(file_path, force="scene")
-            models.append(
-                _build_model(
-                    entry.get("id", name), name, scenes[file_path], entry.get("node")
-                )
+            # Each file is read once, even if several entries use it.
+            file_path = (path.parent / entry["file"]).resolve()
+            model = _build_model(
+                entry.get("id", name), name, _load_scene(file_path), entry.get("node")
             )
+            model.source = file_path
+            models.append(model)
         except Exception as error:  # noqa: BLE001 - any loader error skips the model
             warnings.append("Modelo '{}' ignorado: {}".format(name, error))
     return models, warnings
 
 
-def _build_model(
-    model_id: str, name: str, scene: trimesh.Scene, node: Optional[str]
-) -> FurnitureModel:
-    """Collect the meshes under ``node`` into one centred, simplified model."""
-    graph = scene.graph
+@lru_cache(maxsize=16)
+def _load_scene(path: Path) -> trimesh.Scene:
+    """The glTF file at ``path``, read once and shared (catalogue loading
+    and :func:`load_detailed_parts` use the same copy; nothing modifies it)."""
+    return trimesh.load(path, force="scene")
+
+
+def _selected_nodes(graph, node: Optional[str]) -> List[str]:
+    """The geometry nodes that make up a model, in a fixed order: all of
+    them (``node`` is None) or the ones at and below ``node``."""
     geometry_nodes = set(graph.nodes_geometry)
     if node is None:
         selected = geometry_nodes
@@ -133,17 +148,32 @@ def _build_model(
         selected = {n for n in _descendants(graph, node) | {node} if n in geometry_nodes}
     if not selected:
         raise CatalogError("não há malhas para mostrar")
+    return sorted(selected)
 
+
+def _model_meshes(
+    scene: trimesh.Scene, node: Optional[str]
+) -> List[Tuple[np.ndarray, trimesh.Trimesh]]:
+    """``(matrix, mesh)`` of every non-empty mesh of a model. ``matrix``
+    takes the mesh's own coordinates to the program's Z-up world: the node
+    transform, then Y-up -> Z-up."""
+    parts = []
+    for geometry_node in _selected_nodes(scene.graph, node):
+        transform, geometry_name = scene.graph[geometry_node]
+        mesh = scene.geometry[geometry_name]
+        if isinstance(mesh, trimesh.Trimesh) and len(mesh.faces) > 0:
+            parts.append((_Y_UP_TO_Z_UP @ transform, mesh))
+    return parts
+
+
+def _build_model(
+    model_id: str, name: str, scene: trimesh.Scene, node: Optional[str]
+) -> FurnitureModel:
+    """Collect the meshes under ``node`` into one centred, simplified model."""
     all_vertices, all_faces, all_colors, all_alpha = [], [], [], []
     offset = 0
-    for geometry_node in sorted(selected):
-        transform, geometry_name = graph[geometry_node]
-        mesh = scene.geometry[geometry_name]
-        if not isinstance(mesh, trimesh.Trimesh) or len(mesh.faces) == 0:
-            continue
-        vertices = trimesh.transform_points(
-            mesh.vertices, _Y_UP_TO_Z_UP @ transform
-        )
+    for matrix, mesh in _model_meshes(scene, node):
+        vertices = trimesh.transform_points(mesh.vertices, matrix)
         colors, alpha = _face_colors(mesh)
         all_vertices.append(vertices)
         all_faces.append(mesh.faces + offset)
@@ -160,7 +190,8 @@ def _build_model(
 
     # Centre the footprint on the origin and put the base on the floor.
     low, high = vertices.min(axis=0), vertices.max(axis=0)
-    vertices = vertices - [(low[0] + high[0]) / 2, (low[1] + high[1]) / 2, low[2]]
+    origin_offset = np.array([(low[0] + high[0]) / 2, (low[1] + high[1]) / 2, low[2]])
+    vertices = vertices - origin_offset
     size = tuple(float(value) for value in high - low)
 
     vertices, faces, colors, alpha = _simplify(
@@ -174,7 +205,76 @@ def _build_model(
         face_colors=colors,
         face_alpha=alpha,
         size=size,
+        node=node,
+        origin_offset=origin_offset,
     )
+
+
+@dataclass
+class DetailedPart:
+    """One full-detail mesh of a model (one glTF primitive), not simplified.
+
+    Same coordinates as :attr:`FurnitureModel.vertices` (metres, Z up,
+    footprint centred, base at z = 0).
+
+    Attributes:
+        positions: ``(N, 3)`` vertex positions.
+        normals: ``(N, 3)`` unit vertex normals.
+        uvs: ``(N, 2)`` texture coordinates, or None if the mesh has none.
+        faces: ``(M, 3)`` vertex indices, counter-clockwise seen from the
+            side the normals point to.
+        material: The glTF material as Trimesh gives it (a ``PBRMaterial``),
+            or None.
+    """
+
+    positions: np.ndarray
+    normals: np.ndarray
+    uvs: Optional[np.ndarray]
+    faces: np.ndarray
+    material: Any
+
+
+def load_detailed_parts(model: FurnitureModel) -> List[DetailedPart]:
+    """The full-detail meshes of ``model`` with their glTF materials, for
+    the render pipeline (the preview and the collisions keep the
+    simplified mesh). Placed exactly like the simplified mesh.
+
+    Raises:
+        CatalogError: If the model has no source file, or it cannot be read.
+    """
+    if model.source is None:
+        raise CatalogError("o modelo '{}' não tem ficheiro".format(model.name))
+    try:
+        scene = _load_scene(Path(model.source))
+    except Exception as error:  # noqa: BLE001 - any loader error
+        raise CatalogError("não foi possível ler {}: {}".format(model.source, error)) from error
+
+    parts = []
+    for matrix, mesh in _model_meshes(scene, model.node):
+        positions = trimesh.transform_points(mesh.vertices, matrix) - model.origin_offset
+        # Normals turn with the inverse transpose (right even with scaling),
+        # then are made unit length again.
+        linear = matrix[:3, :3]
+        normals = np.asarray(mesh.vertex_normals, dtype=np.float64) @ np.linalg.inv(linear)
+        lengths = np.linalg.norm(normals, axis=1, keepdims=True)
+        normals = normals / np.maximum(lengths, 1e-12)
+        faces = np.asarray(mesh.faces, dtype=np.int64)
+        if np.linalg.det(linear) < 0:
+            # A mirroring transform flips the winding: flip it back, so the
+            # front face is still the one the normals point out of.
+            faces = faces[:, ::-1]
+        uv = getattr(mesh.visual, "uv", None)
+        uvs = np.asarray(uv, dtype=np.float64) if uv is not None and len(uv) == len(positions) else None
+        parts.append(
+            DetailedPart(
+                positions=positions,
+                normals=normals,
+                uvs=uvs,
+                faces=faces,
+                material=getattr(mesh.visual, "material", None),
+            )
+        )
+    return parts
 
 
 def _descendants(graph, node: str) -> set:

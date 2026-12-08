@@ -2,11 +2,14 @@
 
 This is the bridge between the CPU-side scene (``room_input.RoomPlan`` and
 ``scene.furniture.FurnitureLayout``) and anything that draws with OpenGL:
-the shadow maps today, the G-buffer later. It does not draw anything.
+the shadow maps and the G-buffer. It does not draw anything.
 
 Design (see docs/sombras/integracao.md):
   - one :class:`GpuMesh` per *catalogue model*, shared by every placed copy
     (5 chairs = 1 set of buffers + 5 model matrices);
+  - for the G-buffer, also the model's full-detail glTF meshes with their
+    PBR materials (:meth:`GpuScene.detailed_parts`), likewise loaded once
+    per catalogue model. Shadows keep the simplified mesh;
   - one :class:`SceneObject` per thing in the room. It has ``positions``,
     ``indices`` and ``model``, so it satisfies the shadow module's
     ``ShadowCaster`` contract without importing it (structural typing);
@@ -16,7 +19,10 @@ Design (see docs/sombras/integracao.md):
     because culling front faces would delete them from the shadow map;
   - the room is built from the ``RoomPlan``: outer walls, interior walls,
     the holes of doors and windows (light goes through them), window glass
-    (drawn, but casts no shadow) and, optionally, the ceiling.
+    (drawn, but casts no shadow) and, optionally, the ceiling;
+  - every opaque room object carries a PBR :class:`Material` (metallic,
+    roughness) for the G-buffer; its colour stays in the per-vertex
+    ``colors``. Window glass has none: it is not drawn into the G-buffer.
 
 World convention: metres, Z up, floor at z = 0.
 """
@@ -28,6 +34,13 @@ import glm
 import moderngl
 import numpy as np
 
+from .material import Material
+
+if __package__ and __package__.startswith("src."):
+    from ..scene.catalog import load_detailed_parts
+else:
+    from scene.catalog import load_detailed_parts
+
 Vec3 = Tuple[float, float, float]
 
 WALL_COLOR = (0.80, 0.80, 0.78)  # linear albedo
@@ -35,14 +48,18 @@ FLOOR_COLOR = (0.45, 0.33, 0.22)
 CEILING_COLOR = (0.85, 0.85, 0.85)
 GLASS_COLOR = (0.55, 0.70, 0.78)
 FLOOR_THICKNESS = 0.05  # the floor is a thin closed slab under z = 0
+# Room surfaces are dielectric (not metal) and fairly matte.
+ROOM_ROUGHNESS = 0.85
 
 
 @dataclass(eq=False)
 class GpuMesh:
-    """Flat-shaded triangles on the GPU.
+    """Triangles on the GPU.
 
-    Every triangle has its own 3 vertices (so each face can carry its own
-    normal and colour).
+    Two kinds: flat-shaded (:func:`_upload_flat`: every triangle has its own
+    3 vertices, so each face can carry its own normal and colour) and smooth
+    indexed ones (:func:`_upload_indexed`: vertices shared between
+    triangles, with per-vertex normals and texture coordinates).
 
     Attributes:
         positions: float32 x, y, z per vertex (local space, metres).
@@ -55,6 +72,8 @@ class GpuMesh:
             blended, after the opaque ones), or ``None`` when there are none.
         closed: Whether the mesh is a closed solid (every edge shared by
             exactly two triangles with opposite directions).
+        uvs: float32 u, v per vertex (texture coordinates), or ``None``
+            when the mesh has no textures (the room).
     """
 
     positions: moderngl.Buffer
@@ -65,11 +84,12 @@ class GpuMesh:
     shadow_indices: Optional[moderngl.Buffer]
     closed: bool
     glass_indices: Optional[moderngl.Buffer] = None
+    uvs: Optional[moderngl.Buffer] = None
 
     def release(self) -> None:
         for buffer in (self.positions, self.normals, self.colors, self.indices):
             buffer.release()
-        for buffer in (self.shadow_indices, self.glass_indices):
+        for buffer in (self.shadow_indices, self.glass_indices, self.uvs):
             if buffer is not None:
                 buffer.release()
 
@@ -89,6 +109,11 @@ class SceneObject:
     # viewer can hide the walls standing between the camera and the room.
     wall_normal: Optional[Tuple[float, float]] = None
     wall_point: Optional[Tuple[float, float]] = None
+    # PBR material for the G-buffer (None: not drawn there, e.g. glass).
+    material: Optional[Material] = None
+    # Furniture only: the catalogue model (scene.catalog.FurnitureModel) it
+    # is a copy of, for its full-detail meshes (GpuScene.detailed_parts).
+    catalog_model: Optional[object] = None
 
     @property
     def positions(self) -> moderngl.Buffer:
@@ -135,6 +160,9 @@ class GpuScene:
         self.room_objects: List[SceneObject] = _room_objects(ctx, room, ceiling)
         self.furniture_objects: List[SceneObject] = []
         self._model_meshes: Dict[str, GpuMesh] = {}  # catalogue id -> mesh
+        # catalogue id -> full-detail (mesh, material) list, or None if the
+        # model's file could not be read (callers then use the simple mesh).
+        self._detailed: Dict[str, Optional[List[Tuple[GpuMesh, Material]]]] = {}
         self._furniture_state: Tuple = ()
         self.version = 0
 
@@ -158,6 +186,7 @@ class GpuScene:
                 name=item.model.name,
                 mesh=self._mesh_for(item.model),
                 model=furniture_model_matrix(item.x, item.y, item.rotation),
+                catalog_model=item.model,
             )
             for item in items
         ]
@@ -167,12 +196,44 @@ class GpuScene:
         """Everything that blocks light (objects made only of glass do not)."""
         return [obj for obj in self.objects if obj.casts_shadow]
 
+    def detailed_parts(self, model) -> Optional[List[Tuple[GpuMesh, Material]]]:
+        """The full-detail meshes of catalogue ``model`` with their PBR
+        materials, uploaded on first use and shared by every placed copy.
+
+        Translucent parts (glTF alphaMode BLEND, e.g. glass tabletops) are
+        left out: they cannot go into a G-buffer. Returns None if the model's
+        glTF file cannot be read (the reason is printed once).
+        """
+        if model.id in self._detailed:
+            return self._detailed[model.id]
+        try:
+            loaded = load_detailed_parts(model)
+        except Exception as error:  # noqa: BLE001 - fall back to the simple mesh
+            print("Aviso (modelo '{}'): sem malha detalhada: {}".format(model.name, error))
+            self._detailed[model.id] = None
+            return None
+        parts = []
+        for part in loaded:
+            material = Material.from_trimesh(part.material)
+            if material.is_blend:
+                continue
+            mesh = _upload_indexed(
+                self.ctx, part.positions, part.normals, part.faces, part.uvs
+            )
+            parts.append((mesh, material))
+        self._detailed[model.id] = parts
+        return parts
+
     def release(self) -> None:
         for obj in self.room_objects:
             obj.mesh.release()
         for mesh in self._model_meshes.values():
             mesh.release()
         self._model_meshes.clear()
+        for parts in self._detailed.values():
+            for mesh, _ in parts or ():
+                mesh.release()
+        self._detailed.clear()
 
     def _mesh_for(self, model) -> GpuMesh:
         mesh = self._model_meshes.get(model.id)
@@ -196,6 +257,15 @@ def furniture_model_matrix(x: float, y: float, rotation: float) -> glm.mat4:
     models are already Z-up, centred on the origin, base at z = 0).
     """
     return glm.translate(glm.vec3(x, y, 0.0)) * glm.rotate(rotation, glm.vec3(0, 0, 1))
+
+
+def column_major(matrix: np.ndarray) -> bytes:
+    """A maths-layout NumPy matrix (``M @ p``, e.g. the camera's) as the
+    bytes a GLSL ``mat4`` uniform expects (column-major).
+
+    ``glm`` matrices are column-major already and are written as they are.
+    """
+    return np.ascontiguousarray(np.asarray(matrix).T, dtype="f4").tobytes()
 
 
 # --- Building meshes -----------------------------------------------------------
@@ -235,6 +305,56 @@ def _upload_flat(
         shadow_indices=ctx.buffer(shadow.astype("u4").tobytes()) if len(shadow) else None,
         closed=is_closed(faces),
         glass_indices=ctx.buffer(glass.astype("u4").tobytes()) if len(glass) else None,
+    )
+
+
+def _upload_indexed(
+    ctx: moderngl.Context,
+    positions: np.ndarray,
+    normals: np.ndarray,
+    indices: np.ndarray,
+    uvs: Optional[np.ndarray] = None,
+    color: Vec3 = (1.0, 1.0, 1.0),
+) -> GpuMesh:
+    """Upload a smooth, indexed mesh (the detailed glTF furniture).
+
+    Unlike :func:`_upload_flat`, vertices are shared between triangles and
+    keep their own normals and texture coordinates. Every vertex gets the
+    same linear ``color`` (white by default: the colour then comes from
+    the material), so these meshes have the same attributes as the room's.
+    They are not shadow casters (``shadow_indices`` is ``None``).
+
+    Args:
+        positions: ``(N, 3)`` vertex positions (local space, metres).
+        normals: ``(N, 3)`` vertex normals (normalised here).
+        indices: ``(M, 3)`` vertex indices of each triangle.
+        uvs: ``(N, 2)`` texture coordinates, or ``None`` for none.
+    """
+    positions = np.asarray(positions, dtype=np.float64).reshape(-1, 3)
+    count = len(positions)
+    normals = np.asarray(normals, dtype=np.float64).reshape(-1, 3)
+    lengths = np.linalg.norm(normals, axis=1, keepdims=True)
+    normals = normals / np.maximum(lengths, 1e-12)
+    faces = np.asarray(indices, dtype=np.int64).reshape(-1, 3)
+    if len(normals) != count or (uvs is not None and len(uvs) != count):
+        raise ValueError("positions, normals and uvs must have one row per vertex")
+    if len(faces) and (faces.min() < 0 or faces.max() >= count):
+        raise ValueError("triangle index out of range")
+    colors = np.tile(np.asarray(color, dtype=np.float64), (count, 1))
+
+    return GpuMesh(
+        positions=ctx.buffer(positions.astype("f4").tobytes()),
+        normals=ctx.buffer(normals.astype("f4").tobytes()),
+        colors=ctx.buffer(colors.astype("f4").tobytes()),
+        indices=ctx.buffer(faces.astype("u4").tobytes()),
+        index_count=faces.size,
+        shadow_indices=None,
+        closed=is_closed(faces),
+        uvs=(
+            ctx.buffer(np.asarray(uvs, dtype="f4").reshape(-1, 2).tobytes())
+            if uvs is not None
+            else None
+        ),
     )
 
 
@@ -329,11 +449,21 @@ def _room_objects(ctx: moderngl.Context, room, ceiling: bool) -> List[SceneObjec
     (ox0, oy0), (ox1, oy1) = outer.min(axis=0), outer.max(axis=0)
     floor = QuadBuilder()
     floor.box((ox0, oy0, -FLOOR_THICKNESS), (ox1, oy1, 0.0))
-    objects.append(SceneObject("floor", floor.upload(ctx, FLOOR_COLOR), glm.mat4(1.0)))
+    objects.append(
+        SceneObject(
+            "floor", floor.upload(ctx, FLOOR_COLOR), glm.mat4(1.0),
+            material=_room_material("floor"),
+        )
+    )
     if ceiling:
         top = QuadBuilder()
         top.box((ox0, oy0, height), (ox1, oy1, height + FLOOR_THICKNESS))
-        objects.append(SceneObject("ceiling", top.upload(ctx, CEILING_COLOR), glm.mat4(1.0)))
+        objects.append(
+            SceneObject(
+                "ceiling", top.upload(ctx, CEILING_COLOR), glm.mat4(1.0),
+                material=_room_material("ceiling"),
+            )
+        )
 
     glass = QuadBuilder()
     count = len(inner)
@@ -354,6 +484,7 @@ def _room_objects(ctx: moderngl.Context, room, ceiling: bool) -> List[SceneObjec
                 glm.mat4(1.0),
                 wall_normal=(float(nx), float(ny)),
                 wall_point=(float(inner[i][0]), float(inner[i][1])),
+                material=_room_material("wall"),
             )
         )
 
@@ -367,7 +498,10 @@ def _room_objects(ctx: moderngl.Context, room, ceiling: bool) -> List[SceneObjec
             partition.openings, height,
         )
         objects.append(
-            SceneObject("interior wall {}".format(k), wall.upload(ctx, WALL_COLOR), glm.mat4(1.0))
+            SceneObject(
+                "interior wall {}".format(k), wall.upload(ctx, WALL_COLOR), glm.mat4(1.0),
+                material=_room_material("wall"),
+            )
         )
 
     if glass.faces:
@@ -375,6 +509,15 @@ def _room_objects(ctx: moderngl.Context, room, ceiling: bool) -> List[SceneObjec
             SceneObject("window glass", glass.upload(ctx, GLASS_COLOR, opaque=False), glm.mat4(1.0))
         )
     return objects
+
+
+def _room_material(name: str) -> Material:
+    """PBR material of an opaque room surface: not metal, fairly matte.
+
+    No textures and a white base colour: the surface's colour is in the
+    mesh's per-vertex ``colors`` (``WALL_COLOR``, ``FLOOR_COLOR``...).
+    """
+    return Material(metallic=0.0, roughness=ROOM_ROUGHNESS, name=name)
 
 
 def _wall_blocks(

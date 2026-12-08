@@ -1,4 +1,5 @@
-"""PBR sandbox: the real PBR pass and shadows on a test G-buffer.
+"""PBR sandbox: the real PBR pass and shadows on a test G-buffer
+(the app's ``GBuffer`` targets, filled with simple test materials).
 
 Spheres from smooth (left) to rough (right), metal behind and plastic in
 front, lit by a spot and a point light.
@@ -24,6 +25,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from rendering.gbuffer import GBuffer  # noqa: E402
 from rendering.pbr_pass import PBRShadingPass  # noqa: E402
 from rendering.shadow_pass import ShadowMapPass  # noqa: E402
 from rendering.shadows import PointLight, SpotLight  # noqa: E402
@@ -184,39 +186,31 @@ uniform vec3 u_albedo;
 uniform float u_metallic;
 uniform float u_roughness;
 uniform float u_emissive;
+// Same outputs as rendering/gbuffer/shaders/gbuffer.frag (AO = 1, a = emissive).
 layout(location = 0) out vec4 o_albedo;
 layout(location = 1) out vec4 o_normal;
-layout(location = 2) out vec4 o_material;
-layout(location = 3) out vec4 o_position;
+layout(location = 2) out vec4 o_position;
+layout(location = 3) out vec4 o_material;
 void main() {
     o_albedo = vec4(u_albedo, 1.0);
-    o_normal = vec4(normalize(v_normal), 1.0);
-    o_material = vec4(u_metallic, u_roughness, u_emissive, 1.0);
+    o_normal = vec4(normalize(v_normal), 0.0);
     o_position = vec4(v_world, 1.0);
+    o_material = vec4(u_metallic, u_roughness, 1.0, u_emissive);
 }
 """
 
 
-class TestGBuffer:
+class TestGBuffer(GBuffer):
     def __init__(self, ctx: moderngl.Context, size: Tuple[int, int]) -> None:
-        self.ctx = ctx
+        super().__init__(ctx)
+        self.ensure_size(size)
         self.program = ctx.program(vertex_shader=_GB_VERTEX, fragment_shader=_GB_FRAGMENT)
-        self.albedo = ctx.texture(size, 4)
-        self.normal = ctx.texture(size, 4, dtype="f2")
-        self.material = ctx.texture(size, 4)
-        self.position = ctx.texture(size, 4, dtype="f4")
-        self.depth = ctx.depth_renderbuffer(size)
-        self.framebuffer = ctx.framebuffer(
-            color_attachments=[self.albedo, self.normal, self.material, self.position],
-            depth_attachment=self.depth,
-        )
         self._vaos = {}
 
     def render(self, objects: List[SceneObject], view_proj: glm.mat4) -> None:
         ctx = self.ctx
-        self.framebuffer.use()
-        ctx.viewport = (0, 0, *self.albedo.size)
-        self.framebuffer.clear(0.0, 0.0, 0.0, 0.0, depth=1.0)
+        self.use()
+        self.clear()
         ctx.enable(moderngl.DEPTH_TEST)
         ctx.disable(moderngl.CULL_FACE | moderngl.BLEND)
         self.program["u_view_proj"].write(view_proj.to_bytes())

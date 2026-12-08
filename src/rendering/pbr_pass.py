@@ -5,11 +5,13 @@ metallic-roughness BRDF (Cook-Torrance), lux from ``rendering.photometry``,
 shadows from ``ShadowMapPass``, a diffuse + specular ambient, then exposure,
 tone mapping and sRGB. Returns the image as a ``moderngl.Texture``.
 
-Reads from ``previous`` any object with these textures (image-sized):
+Reads the G-buffer of ``GBufferPass`` (``rendering.gbuffer.targets``), or
+any object with the same textures (image-sized):
 
-    albedo    rgb = base colour (linear), a = ambient occlusion
-    normal    xyz = world normal, a = 1 where there is geometry
-    material  r = metallic, g = roughness, b = 1 for emissive (light markers)
+    albedo    rgb = base colour (linear), a = 1 where there is geometry
+    normal    xyz = world normal
+    material  r = metallic, g = roughness, b = ambient occlusion,
+              a = 1 for emissive (light markers; only the sandbox writes it)
     position  xyz = world position
 
 Without them (no G-buffer yet) or without lights, ``previous`` is handed on.
@@ -184,27 +186,26 @@ vec3 to_srgb(vec3 linear) {
 
 void main() {
     ivec2 pixel = ivec2(gl_FragCoord.xy);
-    vec4 normal_sample = texelFetch(u_gb_normal, pixel, 0);
-    if (normal_sample.a < 0.5) {
+    vec4 albedo_sample = texelFetch(u_gb_albedo, pixel, 0);
+    if (albedo_sample.a < 0.5) {
         frag_color = vec4(u_background, 1.0);
         return;
     }
-    vec4 albedo_sample = texelFetch(u_gb_albedo, pixel, 0);
     vec4 material = texelFetch(u_gb_material, pixel, 0);
     vec3 albedo = albedo_sample.rgb;
-    if (material.b > 0.5) {
+    if (material.a > 0.5) {
         // Light marker: its own colour, unlit.
         frag_color = vec4(to_srgb(clamp(albedo, 0.0, 1.0)), 1.0);
         return;
     }
     vec3 P = texelFetch(u_gb_position, pixel, 0).xyz;
-    vec3 N = normalize(normal_sample.xyz);
+    vec3 N = normalize(texelFetch(u_gb_normal, pixel, 0).xyz);
     vec3 V = normalize(u_eye - P);
     // Single-sided panels: light the side we see.
     if (dot(N, V) < 0.0) {
         N = -N;
     }
-    float ao = albedo_sample.a;
+    float ao = material.b;
     float metallic = clamp(material.r, 0.0, 1.0);
     float roughness = clamp(material.g, u_min_roughness, 1.0);
 

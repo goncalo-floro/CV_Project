@@ -300,9 +300,11 @@ depois estas texturas e calcula a luz pixel a pixel.
 O que é desenhado: as paredes, o chão e o teto da `GpuScene` (cada um com um
 `Material`: não metálico, rugosidade 0.85) e a mobília. As partes transparentes (vidro
 das janelas e tampos de vidro) ficam de fora: transparência não cabe num G-buffer.
-Por agora a mobília usa a malha simplificada do catálogo com um material genérico; as
-malhas glTF completas, com as texturas PBR (cor, metálico/rugosidade, normal, oclusão),
-são o passo seguinte.
+A mobília usa as malhas glTF completas (não simplificadas), com as texturas PBR de cada
+material (cor, metálico/rugosidade, normal, oclusão), colocadas exatamente como a malha
+simplificada do editor (`FurnitureModel.origin_offset`). Cada ficheiro glTF é lido uma só
+vez e partilhado com o catálogo. As sombras continuam a usar a malha simplificada; se o
+ficheiro de um modelo não puder ser lido, o G-buffer também usa essa.
 
 **Vista de depuração** (`gbuffer/debug_view.py`): enquanto não há PBR, a pipeline
 mostra uma das texturas, e `G` passa à seguinte:

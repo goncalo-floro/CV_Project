@@ -7,6 +7,9 @@ the shadow maps and the G-buffer. It does not draw anything.
 Design (see docs/sombras/integracao.md):
   - one :class:`GpuMesh` per *catalogue model*, shared by every placed copy
     (5 chairs = 1 set of buffers + 5 model matrices);
+  - for the G-buffer, also the model's full-detail glTF meshes with their
+    PBR materials (:meth:`GpuScene.detailed_parts`), likewise loaded once
+    per catalogue model. Shadows keep the simplified mesh;
   - one :class:`SceneObject` per thing in the room. It has ``positions``,
     ``indices`` and ``model``, so it satisfies the shadow module's
     ``ShadowCaster`` contract without importing it (structural typing);
@@ -32,6 +35,11 @@ import moderngl
 import numpy as np
 
 from .material import Material
+
+if __package__ and __package__.startswith("src."):
+    from ..scene.catalog import load_detailed_parts
+else:
+    from scene.catalog import load_detailed_parts
 
 Vec3 = Tuple[float, float, float]
 
@@ -103,6 +111,9 @@ class SceneObject:
     wall_point: Optional[Tuple[float, float]] = None
     # PBR material for the G-buffer (None: not drawn there, e.g. glass).
     material: Optional[Material] = None
+    # Furniture only: the catalogue model (scene.catalog.FurnitureModel) it
+    # is a copy of, for its full-detail meshes (GpuScene.detailed_parts).
+    catalog_model: Optional[object] = None
 
     @property
     def positions(self) -> moderngl.Buffer:
@@ -149,6 +160,9 @@ class GpuScene:
         self.room_objects: List[SceneObject] = _room_objects(ctx, room, ceiling)
         self.furniture_objects: List[SceneObject] = []
         self._model_meshes: Dict[str, GpuMesh] = {}  # catalogue id -> mesh
+        # catalogue id -> full-detail (mesh, material) list, or None if the
+        # model's file could not be read (callers then use the simple mesh).
+        self._detailed: Dict[str, Optional[List[Tuple[GpuMesh, Material]]]] = {}
         self._furniture_state: Tuple = ()
         self.version = 0
 
@@ -172,6 +186,7 @@ class GpuScene:
                 name=item.model.name,
                 mesh=self._mesh_for(item.model),
                 model=furniture_model_matrix(item.x, item.y, item.rotation),
+                catalog_model=item.model,
             )
             for item in items
         ]
@@ -181,12 +196,44 @@ class GpuScene:
         """Everything that blocks light (objects made only of glass do not)."""
         return [obj for obj in self.objects if obj.casts_shadow]
 
+    def detailed_parts(self, model) -> Optional[List[Tuple[GpuMesh, Material]]]:
+        """The full-detail meshes of catalogue ``model`` with their PBR
+        materials, uploaded on first use and shared by every placed copy.
+
+        Translucent parts (glTF alphaMode BLEND, e.g. glass tabletops) are
+        left out: they cannot go into a G-buffer. Returns None if the model's
+        glTF file cannot be read (the reason is printed once).
+        """
+        if model.id in self._detailed:
+            return self._detailed[model.id]
+        try:
+            loaded = load_detailed_parts(model)
+        except Exception as error:  # noqa: BLE001 - fall back to the simple mesh
+            print("Aviso (modelo '{}'): sem malha detalhada: {}".format(model.name, error))
+            self._detailed[model.id] = None
+            return None
+        parts = []
+        for part in loaded:
+            material = Material.from_trimesh(part.material)
+            if material.is_blend:
+                continue
+            mesh = _upload_indexed(
+                self.ctx, part.positions, part.normals, part.faces, part.uvs
+            )
+            parts.append((mesh, material))
+        self._detailed[model.id] = parts
+        return parts
+
     def release(self) -> None:
         for obj in self.room_objects:
             obj.mesh.release()
         for mesh in self._model_meshes.values():
             mesh.release()
         self._model_meshes.clear()
+        for parts in self._detailed.values():
+            for mesh, _ in parts or ():
+                mesh.release()
+        self._detailed.clear()
 
     def _mesh_for(self, model) -> GpuMesh:
         mesh = self._model_meshes.get(model.id)

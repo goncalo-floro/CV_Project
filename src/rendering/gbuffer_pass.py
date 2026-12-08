@@ -11,9 +11,10 @@ shadows. What is drawn:
 
 * every room object with a ``material`` (walls, floor, ceiling); window
   glass has none and is left out (translucency cannot go into a G-buffer);
-* the furniture. For now its simplified catalogue mesh (flat colours) with
-  :data:`FURNITURE_MATERIAL`, until the detailed glTF meshes with their PBR
-  textures are on the GPU (plan step 3).
+* the furniture: its full-detail glTF meshes with their PBR materials and
+  textures (``GpuScene.detailed_parts``); glass parts are left out. If a
+  model's file cannot be read, its simplified catalogue mesh (flat colours)
+  is drawn instead, with :data:`FALLBACK_FURNITURE_MATERIAL`.
 """
 
 from typing import Any, Dict, Optional, Tuple
@@ -22,15 +23,15 @@ import moderngl
 import numpy as np
 
 from .gbuffer import GBuffer, load_shader
-from .gpu_scene import GpuMesh, GpuScene, SceneObject, column_major
+from .gpu_scene import GpuMesh, GpuScene, column_major
 from .material import Material
 from .pipeline import RenderPass
 from .shadow_pass import ShadowMapPass
 from .textures import TextureCache
 
-# Stand-in for the furniture's glTF materials (plan step 3): not metal,
-# somewhat matte. The colour comes from the mesh's per-face colours.
-FURNITURE_MATERIAL = Material(metallic=0.0, roughness=0.6, name="furniture")
+# For furniture drawn with its simplified mesh (its glTF file could not be
+# read): not metal, somewhat matte; the colour is the mesh's face colours.
+FALLBACK_FURNITURE_MATERIAL = Material(metallic=0.0, roughness=0.6, name="furniture")
 
 
 class _Area:
@@ -102,11 +103,27 @@ class GBufferPass(RenderPass):
         self.program["u_view_proj"].write(
             column_major(projection @ frame.camera.view_matrix())
         )
+        # Room: closed solids, so the faces turned away can be skipped.
         for obj in scene.room_objects:
             if obj.material is not None:
-                self._draw(obj, obj.mesh.shadow_indices, obj.material, cull=obj.mesh.closed)
+                self._draw(
+                    obj.model, obj.mesh, obj.mesh.shadow_indices, obj.material,
+                    cull=obj.mesh.closed,
+                )
         for obj in scene.furniture_objects:
-            self._draw(obj, obj.mesh.shadow_indices, FURNITURE_MATERIAL, cull=obj.mesh.closed)
+            parts = scene.detailed_parts(obj.catalog_model)
+            if parts is None:  # no detailed mesh: the simplified one
+                self._draw(
+                    obj.model, obj.mesh, obj.mesh.shadow_indices,
+                    FALLBACK_FURNITURE_MATERIAL, cull=obj.mesh.closed,
+                )
+                continue
+            for mesh, material in parts:
+                # glTF: single-sided faces may be culled, double-sided not.
+                self._draw(
+                    obj.model, mesh, mesh.indices, material,
+                    cull=not material.double_sided,
+                )
 
         ctx.disable(moderngl.CULL_FACE)
         # Wait for the GPU, so the time the pipeline measures is the real
@@ -138,20 +155,23 @@ class GBufferPass(RenderPass):
 
     def _draw(
         self,
-        obj: SceneObject,
+        model_matrix: Any,
+        mesh: GpuMesh,
         indices: Optional[moderngl.Buffer],
         material: Material,
         cull: bool,
     ) -> None:
+        """Draw ``mesh`` (its ``indices`` triangles) placed by ``model_matrix``
+        (a ``glm.mat4``) with ``material``."""
         if indices is None:
             return
         if cull:
             self.ctx.enable(moderngl.CULL_FACE)
         else:  # open meshes and double-sided materials: both faces count
             self.ctx.disable(moderngl.CULL_FACE)
-        self.program["u_model"].write(obj.model)
+        self.program["u_model"].write(model_matrix)
         material.bind(self.program, self.textures)
-        self._vao(obj.mesh, indices).render(moderngl.TRIANGLES)
+        self._vao(mesh, indices).render(moderngl.TRIANGLES)
 
     def _vao(self, mesh: GpuMesh, indices: moderngl.Buffer) -> moderngl.VertexArray:
         """One vertex array per (mesh, index buffer), made on first use.

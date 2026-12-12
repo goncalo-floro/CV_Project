@@ -20,9 +20,10 @@ disabled pass is skipped and the next one receives the previous output
 unchanged.
 
 Implemented so far: the shadow maps (``rendering.shadow_pass``, which need
-lights in the frame, ``Frame.lights``) and the G-buffer
-(``rendering.gbuffer_pass``). Until the PBR pass exists, the pipeline's
-image is one attachment of the G-buffer, chosen with
+lights in the frame, ``Frame.lights``), the G-buffer
+(``rendering.gbuffer_pass``) and the PBR shading (``rendering.pbr_pass``).
+When the passes end with a G-buffer instead of an image, the pipeline's
+image is one attachment of it, chosen with
 :meth:`RenderPipeline.cycle_debug_mode` (``rendering.gbuffer.GBufferDebugView``).
 The provisional direct-light image (``rendering.direct_light_pass``) is
 kept in the code but no longer part of the pipeline.
@@ -40,7 +41,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from time import perf_counter
-from typing import TYPE_CHECKING, Any, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Callable, List, Optional, Sequence, Tuple
 
 if TYPE_CHECKING:
     import moderngl
@@ -63,6 +64,16 @@ class Frame:
     lights: Sequence[Any] = ()
 
 
+@dataclass
+class PassSetting:
+    """A value of a pass the panel shows with "-" / "+" buttons."""
+
+    label: str
+    value: Callable[[], str]
+    decrease: Callable[[], None]
+    increase: Callable[[], None]
+
+
 class RenderPass:
     """One stage of the pipeline.
 
@@ -81,11 +92,8 @@ class RenderPass:
     def run(self, frame: Frame, previous: Any) -> Any:
         return previous
 
-
-class PBRShadingPass(RenderPass):
-    """Lighting of the G-buffer with the lamps (metallic-roughness)."""
-
-    name = "PBR shading"
+    def settings(self) -> List[PassSetting]:
+        return []
 
 
 class LuxMapPass(RenderPass):
@@ -109,11 +117,12 @@ def _default_passes() -> List[RenderPass]:
     """The pipeline's passes, in order. Imported here, not at the top,
     because those modules import :class:`RenderPass` from this one."""
     from .gbuffer_pass import GBufferPass
+    from .pbr_pass import PBRShadingPass
     from .shadow_pass import ShadowMapPass
 
     shadows = ShadowMapPass()
     # The G-buffer reuses the shadow pass's scene (same geometry).
-    return [shadows, GBufferPass(shadows), PBRShadingPass(), LuxMapPass()]
+    return [shadows, GBufferPass(shadows), PBRShadingPass(shadows), LuxMapPass()]
 
 
 @dataclass

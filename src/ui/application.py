@@ -342,10 +342,13 @@ def run() -> None:
                         _lock_mouse(mouse_locked, layout.room_area.center)
                         continue
                     if first_person:
-                        # A pipeline row switches that pass on / off;
-                        # clicking the view captures the mouse again.
+                        # A pipeline row switches that pass on / off, "-" / "+"
+                        # change a setting; clicking the view captures the mouse.
+                        setting_action = window.pipeline_panel.button_at(event.pos)
                         pass_index = window.pipeline_panel.pass_at(event.pos)
-                        if pass_index is not None:
+                        if setting_action is not None:
+                            setting_action()
+                        elif pass_index is not None:
                             pipeline.toggle(pass_index)
                         elif layout.room_area.collidepoint(event.pos):
                             mouse_locked = True

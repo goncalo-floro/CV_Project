@@ -9,12 +9,10 @@ this pass steps aside by itself and can be deleted.
 Each luminaire is drawn as a small glowing cube in its colour, so it can
 be seen in the image.
 
-Shading: Lambert diffuse in photometric units (lux), the same as the shadow
-sandbox. The shadow visibility multiplies the direct light only; a constant
-ambient term stands for the light bounced around the room.
+Shading: Lambert in lux, with the lux map's direct light and reflected-light
+estimate (``photometry``, ``indirect_light``).
 """
 
-from math import cos, pi, radians
 from typing import Any, Dict, Optional, Sequence, Tuple
 
 import glm
@@ -22,6 +20,8 @@ import moderngl
 import numpy as np
 
 from .gpu_scene import GpuMesh, QuadBuilder, SceneObject
+from .indirect_light import ambient_lux
+from .photometry import GLSL_DIRECT_LIGHT, set_light_uniforms
 from .pipeline import RenderPass
 from .shadow_pass import ShadowMapPass
 from .shadows import glsl_system_library
@@ -31,10 +31,10 @@ if __package__ and __package__.startswith("src."):
 else:
     from scene.luminaires import light_color
 
-MAX_LIGHTS = 16  # luminaires lit by this pass (the first ones in frame.lights)
+MAX_LIGHTS = 64  # same as the lux map
 MARKER_HALF = 0.04  # metres: half the size of a luminaire's glowing cube
-AMBIENT_LX = 6.0
-EXPOSURE = 0.12
+EV100 = 6.0  # home interior
+EXPOSURE = 1.0 / (1.2 * 2.0**EV100)  # physical camera, ISO 100
 PCF_RADIUS = 1  # 3x3 (docs/sombras/03_etapa3.md)
 BACKGROUND = (0.13, 0.15, 0.19)
 
@@ -63,6 +63,7 @@ const float PI = 3.14159265;
 const int MAX_LIGHTS = %(max_lights)d;
 
 %(library)s
+%(direct_light)s
 
 in vec3 v_world_pos;
 in vec3 v_normal;
@@ -73,15 +74,6 @@ uniform float u_alpha;          // 1 opaque, < 1 glass
 uniform vec3 u_emissive;        // not black: a luminaire's marker, not lit
 uniform float u_ambient_lx;
 uniform float u_exposure;
-uniform int u_light_count;
-uniform int u_is_point[MAX_LIGHTS];
-uniform int u_slot[MAX_LIGHTS];         // ShadowSystem.slot_of(i), -1 = no shadow
-uniform vec3 u_pos[MAX_LIGHTS];
-uniform vec3 u_dir[MAX_LIGHTS];
-uniform float u_cos_inner[MAX_LIGHTS];
-uniform float u_cos_outer[MAX_LIGHTS];
-uniform float u_intensity[MAX_LIGHTS];  // candela
-uniform vec3 u_light_rgb[MAX_LIGHTS];   // colour of the light (Kelvin)
 
 out vec4 frag_color;
 
@@ -100,21 +92,13 @@ void main() {
         if (i >= u_light_count) {
             break;
         }
-        vec3 to_light = u_pos[i] - v_world_pos;
-        float dist2 = max(dot(to_light, to_light), 1e-4);
-        vec3 L = to_light * inversesqrt(dist2);
-        float E = u_intensity[i] * max(dot(N, L), 0.0) / dist2;   // lux
-        if (u_is_point[i] == 1) {
-            E *= point_visibility(u_slot[i], v_world_pos, N);
-        } else {
-            E *= smoothstep(u_cos_outer[i], u_cos_inner[i], dot(-L, u_dir[i]));
-            E *= spot_visibility(u_slot[i], v_world_pos, N);
-        }
-        lit += E * u_light_rgb[i];
+        lit += direct_illuminance(i, v_world_pos, N) * u_light_rgb[i];  // lux
     }
-    vec3 radiance = v_color / PI * (lit + u_ambient_lx);
-    vec3 mapped = 1.0 - exp(-radiance * u_exposure);       // simple tone mapping
-    frag_color = vec4(pow(mapped, vec3(1.0 / 2.2)), u_alpha);  // to sRGB
+    vec3 luminance = v_color / PI * (lit + u_ambient_lx);    // cd/m2 (Lambert)
+    vec3 mapped = 1.0 - exp(-luminance * u_exposure);       // tone mapping
+    vec3 srgb = mix(mapped * 12.92, 1.055 * pow(mapped, vec3(1.0 / 2.4)) - 0.055,
+                    step(0.0031308, mapped));
+    frag_color = vec4(srgb, u_alpha);
 }
 """
 
@@ -162,14 +146,15 @@ class DirectLightPreviewPass(RenderPass):
         system = self.shadow_pass.system_for(ctx)
         system.bind(program, PCF_RADIUS)
         shadows_on = self.shadow_pass.enabled and len(system.maps) == len(lights)
-        self._set_lights(lights, system if shadows_on else None)
+        set_light_uniforms(program, lights, system if shadows_on else None)
 
         camera = frame.camera
         projection = camera.projection_matrix(_Area((width, height)))
         view_projection = projection @ camera.view_matrix()
         program["u_view_proj"].write(_column_major(view_projection))
         program["u_eye"].value = tuple(float(v) for v in camera.eye)
-        program["u_ambient_lx"].value = AMBIENT_LX
+        all_lights = getattr(frame, "lights", None) or ()
+        program["u_ambient_lx"].value = ambient_lux(getattr(frame, "room", None), all_lights)
         program["u_exposure"].value = EXPOSURE
 
         self._framebuffer.use()
@@ -216,7 +201,11 @@ class DirectLightPreviewPass(RenderPass):
             self.program = ctx.program(
                 vertex_shader=_VERTEX,
                 fragment_shader=_FRAGMENT
-                % {"max_lights": MAX_LIGHTS, "library": glsl_system_library()},
+                % {
+                    "max_lights": MAX_LIGHTS,
+                    "library": glsl_system_library(),
+                    "direct_light": GLSL_DIRECT_LIGHT,
+                },
             )
         if self.texture is None or self.texture.size != size:
             for item in (self._framebuffer, self.texture, self._depth):
@@ -227,48 +216,6 @@ class DirectLightPreviewPass(RenderPass):
             self._framebuffer = ctx.framebuffer(
                 color_attachments=[self.texture], depth_attachment=self._depth
             )
-
-    def _set_lights(self, lights: Sequence[Any], system) -> None:
-        program = self.program
-        rows = []
-        for index, light in enumerate(lights):
-            if hasattr(light, "direction"):
-                outer = cos(radians(light.outer_angle_deg))
-                inner = cos(radians(light.inner_angle_deg))
-                direction = np.asarray(tuple(light.direction), dtype=np.float64)
-                direction /= max(np.linalg.norm(direction), 1e-12)
-                # Uniform cone: I = flux / (2 pi (1 - cos outer)).
-                intensity = light.flux_lm / (2 * pi * (1 - outer))
-                is_point = 0
-            else:
-                outer, inner, direction = -1.0, -1.0, np.array((0.0, 0.0, -1.0))
-                intensity = light.flux_lm / (4 * pi)  # I = flux / (4 pi)
-                is_point = 1
-            slot = system.slot_of(index) if system is not None else -1
-            rows.append(
-                (
-                    is_point,
-                    slot,
-                    tuple(float(v) for v in light.position),
-                    tuple(float(v) for v in direction),
-                    inner,
-                    outer,
-                    intensity,
-                    light_color(light.kelvin),
-                )
-            )
-        program["u_light_count"].value = len(rows)
-        names = (
-            "u_is_point", "u_slot", "u_pos", "u_dir",
-            "u_cos_inner", "u_cos_outer", "u_intensity", "u_light_rgb",
-        )
-        for column, name in enumerate(names):
-            uniform = program.get(name, None)
-            if uniform is None:
-                continue
-            values = [row[column] for row in rows]
-            values += [values[-1]] * (uniform.array_length - len(values))  # pad
-            uniform.value = values
 
     def _draw_markers(self, lights: Sequence[Any]) -> None:
         """A small glowing cube at every luminaire, in its colour."""

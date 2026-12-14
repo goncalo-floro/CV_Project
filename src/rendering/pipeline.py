@@ -10,8 +10,7 @@ The plan (see the project presentation) is a deferred renderer:
 3. :class:`PBRShadingPass`: light every pixel of the G-buffer with every
    lamp (lumens, Kelvin), with the glTF metallic-roughness model and the
    shadow maps.
-4. :class:`LuxMapPass`: compute the illuminance (lux) on the floor / work
-   plane and show it as a colour map.
+4. :class:`LuxMapPass`: illuminance (lux), as a colour map in the editor.
 
 A pass that is not implemented yet hands the previous output on
 unchanged (:meth:`RenderPass.run`). Each pass can be switched off
@@ -19,10 +18,10 @@ unchanged (:meth:`RenderPass.run`). Each pass can be switched off
 disabled pass is skipped and the next one receives the previous output
 unchanged.
 
-Implemented so far: the shadow maps (``rendering.shadow_pass``) and, until
-the G-buffer and PBR exist, a provisional image with the luminaires' direct
-light and shadows (``rendering.direct_light_pass``). Both need lights in
-the frame (``Frame.lights``); without them they do nothing.
+Implemented so far: the shadow maps (``rendering.shadow_pass``), a
+provisional image until the G-buffer and PBR exist
+(``rendering.direct_light_pass``) and the lux map (``rendering.lux_map``).
+The first two do nothing without ``Frame.lights``.
 
 The pipeline runs every frame in first-person mode, so the structure is in
 place. The window is an OpenGL window and every pass gets its ModernGL
@@ -91,12 +90,6 @@ class PBRShadingPass(RenderPass):
     name = "PBR shading"
 
 
-class LuxMapPass(RenderPass):
-    """Illuminance (lux) on the floor, as a colour map."""
-
-    name = "Lux map"
-
-
 @dataclass
 class PassReport:
     """What happened to one pass in the last frame."""
@@ -111,6 +104,7 @@ def _default_passes() -> List[RenderPass]:
     """The pipeline's passes, in order. Imported here, not at the top,
     because those modules import :class:`RenderPass` from this one."""
     from .direct_light_pass import DirectLightPreviewPass
+    from .lux_map import LuxMapPass
     from .shadow_pass import ShadowMapPass
 
     shadows = ShadowMapPass()
@@ -119,7 +113,7 @@ def _default_passes() -> List[RenderPass]:
         GBufferPass(),
         PBRShadingPass(),
         DirectLightPreviewPass(shadows),
-        LuxMapPass(),
+        LuxMapPass(shadows),
     ]
 
 

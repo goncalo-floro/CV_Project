@@ -1,8 +1,9 @@
-"""Photometry shared by the image and the lux map, so they never disagree:
-intensity (cd) of each light and the GLSL ``direct_illuminance`` (lux)."""
+"""Light units shared by the PBR shading and the lux map: intensity (cd) of
+each light and the GLSL ``direct_illuminance`` (lux)."""
 
+from dataclasses import dataclass
 from math import cos, pi, radians
-from typing import Any, Optional, Sequence
+from typing import Any, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -10,6 +11,10 @@ if __package__ and __package__.startswith("src."):
     from ..scene.luminaires import light_color
 else:
     from scene.luminaires import light_color
+
+Vec3 = Tuple[float, float, float]
+
+_NO_DIRECTION: Vec3 = (0.0, 0.0, -1.0)
 
 
 def point_intensity_cd(flux_lm: float) -> float:
@@ -38,6 +43,49 @@ def light_rgb(kelvin: float) -> tuple:
 
 def is_spot(light: Any) -> bool:
     return hasattr(light, "direction")
+
+
+@dataclass(frozen=True)
+class LightParams:
+    """One light as the shaders want it (cone cosines are -1 for point lights)."""
+
+    is_point: bool
+    position: Vec3
+    direction: Vec3
+    cos_inner: float
+    cos_outer: float
+    intensity_cd: float
+    color: Vec3  # linear RGB, brightest channel = 1
+
+
+def luminous_intensity(light: Any) -> float:
+    """Candela from lumens, spread uniformly over the cone (PBR pass)."""
+    if is_spot(light):
+        solid_angle = 2 * pi * (1 - cos(radians(light.outer_angle_deg)))
+    else:
+        solid_angle = 4 * pi
+    return light.flux_lm / solid_angle
+
+
+def light_params(light: Any) -> LightParams:
+    position = tuple(float(v) for v in light.position)
+    if is_spot(light):
+        dx, dy, dz = (float(v) for v in light.direction)
+        length = max((dx * dx + dy * dy + dz * dz) ** 0.5, 1e-12)
+        direction = (dx / length, dy / length, dz / length)
+        cos_inner = cos(radians(light.inner_angle_deg))
+        cos_outer = cos(radians(light.outer_angle_deg))
+    else:
+        direction, cos_inner, cos_outer = _NO_DIRECTION, -1.0, -1.0
+    return LightParams(
+        is_point=not is_spot(light),
+        position=position,
+        direction=direction,
+        cos_inner=cos_inner,
+        cos_outer=cos_outer,
+        intensity_cd=luminous_intensity(light),
+        color=tuple(light_color(light.kelvin)),
+    )
 
 
 # Needs shadows.glsl_system_library() and MAX_LIGHTS before it.

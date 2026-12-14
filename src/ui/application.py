@@ -181,8 +181,8 @@ def run() -> None:
     the arrow keys walk (Shift runs) and the mouse is captured: moving it
     looks around. ``Esc`` frees the mouse (to use the buttons and the
     pipeline panel); clicking the view captures it again.
-    The render pipeline runs every frame (its passes are placeholders for
-    now).
+    The render pipeline runs every frame; until the PBR pass exists its
+    image is one G-buffer attachment, and ``G`` shows the next one.
     """
     pygame.init()
     try:
@@ -278,6 +278,15 @@ def run() -> None:
                         mouse_locked = False
                         _lock_mouse(False, layout.room_area.center)
 
+                # G in first person: show the next G-buffer attachment
+                # (albedo, normal, position, depth, material).
+                elif (
+                    event.type == pygame.KEYDOWN
+                    and event.key == pygame.K_g
+                    and first_person
+                ):
+                    pipeline.cycle_debug_mode()
+
                 # The keys below only edit furniture: not in first person
                 # (WASD / arrows are read every frame instead, see below).
                 elif event.type in (pygame.KEYDOWN, pygame.KEYUP) and first_person:
@@ -350,10 +359,13 @@ def run() -> None:
                         _lock_mouse(mouse_locked, layout.room_area.center)
                         continue
                     if first_person:
-                        # A pipeline row switches that pass on / off;
-                        # clicking the view captures the mouse again.
+                        # A pipeline row switches that pass on / off, "-" / "+"
+                        # change a setting; clicking the view captures the mouse.
+                        setting_action = window.pipeline_panel.button_at(event.pos)
                         pass_index = window.pipeline_panel.pass_at(event.pos)
-                        if pass_index is not None:
+                        if setting_action is not None:
+                            setting_action()
+                        elif pass_index is not None:
                             pipeline.toggle(pass_index)
                         elif layout.room_area.collidepoint(event.pos):
                             mouse_locked = True

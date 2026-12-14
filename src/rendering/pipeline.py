@@ -1,4 +1,4 @@
-"""Rendering pipeline of the first-person view (placeholders for now).
+"""Rendering pipeline of the first-person view.
 
 The plan (see the project presentation) is a deferred renderer:
 
@@ -18,25 +18,30 @@ unchanged (:meth:`RenderPass.run`). Each pass can be switched off
 disabled pass is skipped and the next one receives the previous output
 unchanged.
 
-Implemented so far: the shadow maps (``rendering.shadow_pass``), a
-provisional image until the G-buffer and PBR exist
-(``rendering.direct_light_pass``) and the lux map (``rendering.lux_map``).
-The first two do nothing without ``Frame.lights``.
+Implemented so far: the shadow maps (``rendering.shadow_pass``, which need
+lights in the frame, ``Frame.lights``), the G-buffer
+(``rendering.gbuffer_pass``), the PBR shading (``rendering.pbr_pass``) and
+the lux map (``rendering.lux_map``, a by-product: it hands the image on).
+When the passes end with a G-buffer instead of an image, the pipeline's
+image is one attachment of it, chosen with
+:meth:`RenderPipeline.cycle_debug_mode` (``rendering.gbuffer.GBufferDebugView``).
+The provisional direct-light image (``rendering.direct_light_pass``) is
+kept in the code but no longer part of the pipeline.
 
 The pipeline runs every frame in first-person mode, so the structure is in
 place. The window is an OpenGL window and every pass gets its ModernGL
 context (``Frame.context``), so the passes draw on the GPU with the same
 context as the rest of the application. When the last pass returns a
-``moderngl.Texture``, it is shown in the view; while there is none (the
-passes are placeholders), the view shows the simple preview drawn by
-``ui.gl_view``.
+``moderngl.Texture``, it is shown in the view; while there is none (e.g.
+the G-buffer pass is switched off), the view shows the simple preview drawn
+by ``ui.gl_view``.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from time import perf_counter
-from typing import TYPE_CHECKING, Any, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Callable, List, Optional, Sequence, Tuple
 
 if TYPE_CHECKING:
     import moderngl
@@ -59,6 +64,16 @@ class Frame:
     lights: Sequence[Any] = ()
 
 
+@dataclass
+class PassSetting:
+    """A value of a pass the panel shows with "-" / "+" buttons."""
+
+    label: str
+    value: Callable[[], str]
+    decrease: Callable[[], None]
+    increase: Callable[[], None]
+
+
 class RenderPass:
     """One stage of the pipeline.
 
@@ -77,17 +92,8 @@ class RenderPass:
     def run(self, frame: Frame, previous: Any) -> Any:
         return previous
 
-
-class GBufferPass(RenderPass):
-    """Geometry buffer: position, normal and material per pixel."""
-
-    name = "G-buffer (deferred)"
-
-
-class PBRShadingPass(RenderPass):
-    """Lighting of the G-buffer with the lamps (metallic-roughness)."""
-
-    name = "PBR shading"
+    def settings(self) -> List[PassSetting]:
+        return []
 
 
 @dataclass
@@ -98,36 +104,48 @@ class PassReport:
     implemented: bool
     enabled: bool
     milliseconds: float  # 0 when the pass was skipped
+    error: Optional[str] = None  # why the pass could not run, if it failed
 
 
 def _default_passes() -> List[RenderPass]:
     """The pipeline's passes, in order. Imported here, not at the top,
     because those modules import :class:`RenderPass` from this one."""
-    from .direct_light_pass import DirectLightPreviewPass
+    from .gbuffer_pass import GBufferPass
     from .lux_map import LuxMapPass
+    from .pbr_pass import PBRShadingPass
     from .shadow_pass import ShadowMapPass
 
     shadows = ShadowMapPass()
-    return [
-        shadows,
-        GBufferPass(),
-        PBRShadingPass(),
-        DirectLightPreviewPass(shadows),
-        LuxMapPass(shadows),
-    ]
+    # The G-buffer reuses the shadow pass's scene (same geometry).
+    return [shadows, GBufferPass(shadows), PBRShadingPass(shadows), LuxMapPass(shadows)]
 
 
 @dataclass
 class RenderPipeline:
-    """Runs the passes in order, each one receiving the previous output."""
+    """Runs the passes in order, each one receiving the previous output.
+
+    When the passes end with a G-buffer instead of an image (no PBR pass
+    yet), the G-buffer debug view turns it into one: attachment
+    ``debug_mode`` (see ``rendering.gbuffer.MODES``).
+    """
 
     passes: List[RenderPass] = field(default_factory=_default_passes)
     last_reports: List[PassReport] = field(default_factory=list)
+    debug_mode: int = 0  # index into rendering.gbuffer.MODES
+    # Whether the last run gave an image (otherwise the preview is shown),
+    # and whether that image is the G-buffer debug view.
+    last_image_is_pipeline: bool = False
+    last_image_is_debug_view: bool = False
+    _debug_view: Optional[Any] = field(default=None, repr=False)
 
     def run(self, frame: Frame) -> Optional[Any]:
         """Run every pass; returns the final image (a ``moderngl.Texture``),
-        or ``None`` if there is none yet (then the caller draws the preview
+        or ``None`` if there is none (then the caller draws the preview
         instead)."""
+        import moderngl
+
+        from .gbuffer import GBuffer, GBufferDebugView
+
         output = None
         self.last_reports = []
         for render_pass in self.passes:
@@ -142,9 +160,29 @@ class RenderPipeline:
                     render_pass.implemented,
                     render_pass.enabled,
                     milliseconds,
+                    getattr(render_pass, "error", None),
                 )
             )
+        self.last_image_is_debug_view = isinstance(output, GBuffer)
+        if self.last_image_is_debug_view:
+            if self._debug_view is None:
+                self._debug_view = GBufferDebugView(output.ctx)
+            output = self._debug_view.render(output, self.debug_mode)
+        self.last_image_is_pipeline = isinstance(output, moderngl.Texture)
         return output
+
+    def cycle_debug_mode(self) -> str:
+        """Show the next G-buffer attachment; returns its name."""
+        from .gbuffer import MODES
+
+        self.debug_mode = (self.debug_mode + 1) % len(MODES)
+        return MODES[self.debug_mode]
+
+    @property
+    def debug_mode_name(self) -> str:
+        from .gbuffer import MODES
+
+        return MODES[self.debug_mode % len(MODES)]
 
     def toggle(self, index: int) -> None:
         """Switch pass number ``index`` (0-based) on or off."""

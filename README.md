@@ -50,11 +50,16 @@ CV_Project/
 │   ├── rendering/
 │   │   ├── pipeline.py         # Pipeline da primeira pessoa
 │   │   ├── shadows/            # Shadow maps (spot, pontual em atlas 3×2, PCF)
+│   │   ├── gbuffer/            # G-buffer: texturas, shaders e vista de depuração
 │   │   ├── gpu_scene.py        # Sala e mobília na GPU
 │   │   ├── shadow_pass.py      # Fase "Shadow maps"
-│   │   ├── direct_light_pass.py# Fase provisória: luz direta com sombras
+│   │   ├── gbuffer_pass.py     # Fase "G-buffer"
+│   │   ├── material.py         # Material PBR (glTF metallic-roughness)
+│   │   ├── textures.py         # Texturas dos modelos na GPU (com cache)
 │   │   ├── photometry.py       # lm -> candela e lux de cada luz (partilhado)
 │   │   ├── lux_map.py          # Fase "Lux map": iluminância no plano de trabalho
+│   │   ├── indirect_light.py   # Estimativa da luz refletida (lux)
+│   │   ├── direct_light_pass.py# Luz direta provisória (fora da pipeline)
 │   │   └── scene_lights.py     # Luminárias -> luzes do renderer
 │   └── ui/
 │       ├── application.py      # Ciclo e eventos da aplicação
@@ -172,18 +177,25 @@ O botão **Primeira pessoa** põe-nos nessa posição, à altura dos olhos
 | Olhar à volta | Mexer o rato (fica preso à janela) |
 | Soltar o rato | `Esc` (para usar os botões e o painel da pipeline) |
 | Prender o rato outra vez | Clicar na vista |
+| Mudar a vista do G-buffer | `G` (Albedo → Normal → Posição → Profundidade → Material) |
 
 O corpo é um círculo de 25 cm de raio: não atravessa paredes nem móveis e
 desliza ao longo deles.
 
 Em cada frame corre a pipeline de [src/rendering/pipeline.py](src/rendering/pipeline.py)
-(Shadow maps → G-buffer → PBR shading → Lux map). Por agora as fases são
-*placeholders*: não produzem imagem, e a vista mostra a pré-visualização feita
-com ModernGL ([src/ui/gl_view.py](src/ui/gl_view.py)). A janela é uma janela
-OpenGL e cada fase recebe o contexto ModernGL em `Frame.context`; quando a
-última fase devolver uma `moderngl.Texture`, é essa imagem que aparece na vista. O painel à direita lista as fases e o estado de cada uma; clicar
-numa fase liga-a ou desliga-a (uma fase desligada é saltada e a seguinte recebe
-o resultado da anterior).
+(Shadow maps → G-buffer → PBR shading → Lux map). Já estão feitas as fases
+Shadow maps e G-buffer; PBR e Lux map ainda são *placeholders*. Enquanto não houver
+PBR, a imagem da vista é uma das texturas do G-buffer (ver [G-buffer](#g-buffer)),
+escolhida com `G`. A janela é uma janela OpenGL e cada fase recebe o contexto ModernGL
+em `Frame.context`; quando a pipeline devolve uma `moderngl.Texture`, é essa imagem
+que aparece na vista. Se não devolver nenhuma (por exemplo, com o G-buffer
+desligado), a vista mostra a pré-visualização feita com ModernGL
+([src/ui/gl_view.py](src/ui/gl_view.py)).
+
+O painel à direita lista as fases e o estado de cada uma (tempo do último frame,
+ou o erro a vermelho se a fase falhou); a linha do G-buffer diz também que textura
+está a ser mostrada. Clicar numa fase liga-a ou desliga-a (uma fase desligada é
+saltada e a seguinte recebe o resultado da anterior).
 
 ## Luminárias
 
@@ -200,8 +212,9 @@ losango na cor da luz), sem modelo 3D.
 
 Os spots mostram no chão o círculo da zona bem iluminada. Uma luz não pode ficar dentro
 de uma parede nem em cima de outra luz; o pé de um candeeiro de pé não pode tocar em
-portas, móveis ou na pessoa. Na primeira pessoa, as luminárias iluminam a sala e fazem
-sombra (até 4 spots e 2 pontuais com sombra; o painel avisa quando uma luz fica sem).
+portas, móveis ou na pessoa. Na primeira pessoa, cada luminária tem o seu shadow map
+(até 4 spots e 2 pontuais com sombra; o painel avisa quando uma luz fica sem); a imagem
+iluminada vem com a fase PBR.
 Detalhes e fotometria: [docs/luminarias/README.md](docs/luminarias/README.md).
 
 ## Mapa de lux
@@ -237,14 +250,16 @@ As sombras já estão na pipeline (`rendering/pipeline.py`):
 1. **Shadow maps** (`rendering/shadow_pass.py`): constrói a sala e a mobília na GPU a
    partir do `Frame` (`GpuScene`, com paredes interiores, portas e janelas) e mantém um
    shadow map por luminária, refeito só quando algo muda.
-2. **Luz direta (provisória)** (`rendering/direct_light_pass.py`): enquanto não houver
-   G-buffer e PBR, desenha a sala iluminada pelas luminárias, com as sombras. Desligar a
-   fase "Shadow maps" no painel tira as sombras. Quando o PBR devolver uma imagem, esta
-   fase deixa-a passar e pode ser apagada.
+2. **G-buffer** (`rendering/gbuffer_pass.py`): usa a mesma `GpuScene`, por isso o que
+   for iluminado é exatamente o que faz sombra (ver [G-buffer](#g-buffer)).
 
-As duas fases leem `frame.lights`: as luminárias da sala, convertidas por
+A fase "Shadow maps" lê `frame.lights`: as luminárias da sala, convertidas por
 `rendering/scene_lights.py` em `shadows.SpotLight` / `shadows.PointLight`. Sem
-luminárias não fazem nada e a aplicação mostra a pré-visualização de sempre.
+luminárias não faz nada.
+
+A fase provisória **Luz direta** (`rendering/direct_light_pass.py`), que desenhava a sala
+iluminada com as sombras antes de haver G-buffer, continua no código mas já não faz parte
+da pipeline; o PBR (em desenvolvimento noutro ramo) toma o seu lugar.
 
 ### Do lado Python
 
@@ -290,3 +305,50 @@ float visibility = point_visibility(slot, world_pos, normal);   // luzes PointLi
 - Objetos próprios: basta cumprirem `shadows.ShadowCaster` (`positions`, `indices`,
   `model`). Se mudarem, o número passado em `casters_version` tem de mudar.
 - Matrizes enviadas à mão para o GLSL: usar `m.to_bytes()`, nunca `bytes(m)`.
+
+## G-buffer
+
+Módulo `src/rendering/gbuffer/` (mesma organização que `shadows/`: sem pygame nem UI,
+recebe um `moderngl.Context`) e fase `src/rendering/gbuffer_pass.py`.
+
+Num renderizador *deferred*, a cena é desenhada uma vez a partir da câmara, mas em vez
+da cor final guarda-se, por pixel, o que a iluminação vai precisar. A fase PBR lê
+depois estas texturas e calcula a luz pixel a pixel.
+
+| Textura | Formato | Conteúdo |
+|---------|---------|----------|
+| `albedo` | RGBA8 | rgb = cor base (linear); a = 1 onde há geometria |
+| `normal` | RGBA16F | xyz = normal no mundo (com o *normal map* aplicado) |
+| `position` | RGBA32F | xyz = posição no mundo, em metros |
+| `material` | RGBA8 | r = metálico, g = rugosidade, b = oclusão |
+| `depth` | profundidade 24 bits | profundidade da câmara |
+
+O que é desenhado: as paredes, o chão e o teto da `GpuScene` (cada um com um
+`Material`: não metálico, rugosidade 0.85) e a mobília. As partes transparentes (vidro
+das janelas e tampos de vidro) ficam de fora: transparência não cabe num G-buffer.
+A mobília usa as malhas glTF completas (não simplificadas), com as texturas PBR de cada
+material (cor, metálico/rugosidade, normal, oclusão), colocadas exatamente como a malha
+simplificada do editor (`FurnitureModel.origin_offset`). Cada ficheiro glTF é lido uma só
+vez e partilhado com o catálogo. As sombras continuam a usar a malha simplificada; se o
+ficheiro de um modelo não puder ser lido, o G-buffer também usa essa.
+
+**Vista de depuração** (`gbuffer/debug_view.py`): enquanto não há PBR, a pipeline
+mostra uma das texturas, e `G` passa à seguinte:
+
+| Vista | O que se vê |
+|-------|-------------|
+| Albedo | Cor base, sem luz |
+| Normal | Direção da superfície: x vermelho, y verde, z (cima) azul; o chão fica azul-violeta |
+| Posição | Uma faixa de cor por metro (`fract` da posição) |
+| Profundidade | Distância à câmara: branco perto, preto a 12 m ou mais |
+| Material | Metálico a vermelho, rugosidade a verde, oclusão a azul |
+
+Regras para quem ler o G-buffer (fase PBR):
+
+- `gbuffer.bind_textures(start_unit)` liga albedo, normal, position, material e depth a
+  unidades seguidas; não usar as unidades **8 a 13** (shadow maps).
+- `albedo.a < 0.5` quer dizer "sem geometria" (fundo).
+- `gbuffer.near` / `gbuffer.far` são os planos da câmara do último frame (para passar a
+  profundidade a metros).
+- Texturas de 8 bits em ModernGL: `dtype="f1"` (normalizada). `"u1"` é um formato
+  **inteiro**, onde um shader não consegue escrever cores.

@@ -20,12 +20,14 @@ import pygame
 # (``room_input`` is a top-level package) and as ``python -m src.main``
 # (everything lives inside the ``src`` package).
 if __package__ and __package__.startswith("src."):
+    from ..rendering.lux_map import PLANE_LIMITS, lux_pass_of, update_lux
     from ..rendering.pipeline import Frame, RenderPipeline
     from ..rendering.scene_lights import shadow_lights
     from ..room_input import RoomInputError, RoomPlan, load_dxf
     from ..scene.catalog import CatalogError, load_catalog
     from ..scene.luminaires import load_light_presets
 else:
+    from rendering.lux_map import PLANE_LIMITS, lux_pass_of, update_lux
     from rendering.pipeline import Frame, RenderPipeline
     from rendering.scene_lights import shadow_lights
     from room_input import RoomInputError, RoomPlan, load_dxf
@@ -142,6 +144,16 @@ def _mouse_look(walker: FirstPersonCamera, anchor: Tuple[int, int]) -> None:
     if dx or dy:
         walker.look(dx, dy)
         pygame.mouse.set_pos(anchor)
+
+
+def _move_work_plane(pipeline: RenderPipeline, step: int) -> None:
+    """Move the lux map's work plane one step up (1) or down (-1)."""
+    lux_pass = lux_pass_of(pipeline)
+    if lux_pass is None:
+        return
+    low, high, size = PLANE_LIMITS
+    height = lux_pass.plane_height + step * size
+    lux_pass.plane_height = round(min(high, max(low, height)), 2)
 
 
 def _report_warnings(path: Path, room: RoomPlan) -> None:
@@ -284,6 +296,11 @@ def run() -> None:
                 elif event.type == pygame.KEYDOWN and event.key == pygame.K_c:
                     window.cut_walls = not window.cut_walls
 
+                # L: lux map.
+                elif event.type == pygame.KEYDOWN and event.key == pygame.K_l:
+                    if room is not None:
+                        window.lux_map = not window.lux_map
+
                 # Q / E: rotate the selected (or dragged) piece, and keep
                 # rotating while the key is held (see below); Delete: remove it.
                 elif event.type == pygame.KEYDOWN and event.key in _ROTATE_KEYS:
@@ -353,6 +370,13 @@ def run() -> None:
                         elif layout.room_area.collidepoint(event.pos):
                             mouse_locked = True
                             _lock_mouse(True, layout.room_area.center)
+                        continue
+                    if room is not None and layout.lux_button.collidepoint(event.pos):
+                        window.lux_map = not window.lux_map  # "Mapa de lux"
+                        continue
+                    plane_step = window.lux_legend.button_at(event.pos)
+                    if plane_step:  # - / + of the legend
+                        _move_work_plane(pipeline, plane_step)
                         continue
                     if layout.open_button.collidepoint(event.pos):  # "Abrir projeto"
                         try:
@@ -479,11 +503,31 @@ def run() -> None:
                         walker,
                         layout.room_area.size,
                         context,
-                        shadow_lights(editor.layout.lights),
+                        shadow_lights(editor.layout.lights, room),
                     )
                 )
                 if not isinstance(image, moderngl.Texture):
                     image = None
+
+            # Editor lux map: only the shadow and lux passes run.
+            lux = None
+            if (
+                not first_person
+                and window.lux_map
+                and room is not None
+                and editor.layout is not None
+            ):
+                lux = update_lux(
+                    pipeline,
+                    Frame(
+                        room,
+                        editor.layout.items,
+                        walker,
+                        layout.room_area.size,
+                        context,
+                        shadow_lights(editor.layout.lights, room),
+                    ),
+                )
 
             # Redraw everything from scratch every frame: the 3D view on the
             # GPU (the pipeline's image, or the preview while it gives
@@ -497,6 +541,7 @@ def run() -> None:
                 editor,
                 walker if first_person else None,
                 image,
+                lux_pass_of(pipeline) if lux is not None else None,
             )
             window.draw(
                 screen,
@@ -509,6 +554,7 @@ def run() -> None:
                 walker if first_person else None,
                 pipeline,
                 mouse_locked,
+                lux,
             )
             renderer.draw_overlay(screen)
             pygame.display.flip()  # show the finished frame

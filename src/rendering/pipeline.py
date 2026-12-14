@@ -10,8 +10,7 @@ The plan (see the project presentation) is a deferred renderer:
 3. :class:`PBRShadingPass`: light every pixel of the G-buffer with every
    lamp (lumens, Kelvin), with the glTF metallic-roughness model and the
    shadow maps.
-4. :class:`LuxMapPass`: compute the illuminance (lux) on the floor / work
-   plane and show it as a colour map.
+4. :class:`LuxMapPass`: illuminance (lux), as a colour map in the editor.
 
 A pass that is not implemented yet hands the previous output on
 unchanged (:meth:`RenderPass.run`). Each pass can be switched off
@@ -21,7 +20,8 @@ unchanged.
 
 Implemented so far: the shadow maps (``rendering.shadow_pass``, which need
 lights in the frame, ``Frame.lights``), the G-buffer
-(``rendering.gbuffer_pass``) and the PBR shading (``rendering.pbr_pass``).
+(``rendering.gbuffer_pass``), the PBR shading (``rendering.pbr_pass``) and
+the lux map (``rendering.lux_map``, a by-product: it hands the image on).
 When the passes end with a G-buffer instead of an image, the pipeline's
 image is one attachment of it, chosen with
 :meth:`RenderPipeline.cycle_debug_mode` (``rendering.gbuffer.GBufferDebugView``).
@@ -96,12 +96,6 @@ class RenderPass:
         return []
 
 
-class LuxMapPass(RenderPass):
-    """Illuminance (lux) on the floor, as a colour map."""
-
-    name = "Lux map"
-
-
 @dataclass
 class PassReport:
     """What happened to one pass in the last frame."""
@@ -117,12 +111,13 @@ def _default_passes() -> List[RenderPass]:
     """The pipeline's passes, in order. Imported here, not at the top,
     because those modules import :class:`RenderPass` from this one."""
     from .gbuffer_pass import GBufferPass
+    from .lux_map import LuxMapPass
     from .pbr_pass import PBRShadingPass
     from .shadow_pass import ShadowMapPass
 
     shadows = ShadowMapPass()
     # The G-buffer reuses the shadow pass's scene (same geometry).
-    return [shadows, GBufferPass(shadows), PBRShadingPass(shadows), LuxMapPass()]
+    return [shadows, GBufferPass(shadows), PBRShadingPass(shadows), LuxMapPass(shadows)]
 
 
 @dataclass

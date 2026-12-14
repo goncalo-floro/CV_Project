@@ -56,6 +56,7 @@ from .room_view import (
 
 if TYPE_CHECKING:
     from src.room_input.models import RoomPlan
+    from src.rendering.lux_map import LuxMapPass
     from src.scene.catalog import FurnitureModel
 
 
@@ -157,20 +158,33 @@ class _Mesh:
         layout: Tuple[str, ...],
         mode: int,
     ) -> None:
+        self.ctx = ctx
+        self.layout = layout
         self.count = len(data)
         self.mode = mode
         self.buffer = None
         self.array = None
+        self._other_arrays: Dict[int, moderngl.VertexArray] = {}
         if self.count:
             self.buffer = ctx.buffer(data.astype("f4").tobytes())
             self.array = ctx.vertex_array(program, [(self.buffer, *layout)])
 
-    def render(self) -> None:
-        if self.array is not None:
-            self.array.render(self.mode)
+    def render(self, program: Optional[moderngl.Program] = None) -> None:
+        """Draw, optionally with another program with the same attributes."""
+        if self.array is None:
+            return
+        array = self.array
+        if program is not None:
+            array = self._other_arrays.get(program.glo)
+            if array is None:
+                array = self.ctx.vertex_array(program, [(self.buffer, *self.layout)])
+                self._other_arrays[program.glo] = array
+        array.render(self.mode)
 
     def release(self) -> None:
         if self.array is not None:
+            for array in self._other_arrays.values():
+                array.release()
             self.array.release()
             self.buffer.release()
 
@@ -336,13 +350,15 @@ class GLRenderer:
         cut_walls: bool = False,
         player: Optional[PlayerView] = None,
         lights: Sequence[LightView] = (),
+        lux: Optional[LuxMapPass] = None,
     ) -> None:
         """The editor's view: orthographic, orbiting around the room.
 
         ``furniture`` lists the pieces with their highlight style; with
         ``cut_walls`` the walls facing the camera (and the interior walls)
         are drawn :data:`room_view.CUT_WALL_HEIGHT` tall; ``player`` is the
-        person's circle on the floor; ``lights`` are the lights' markers.
+        person's circle on the floor; ``lights`` are the lights' markers;
+        ``lux`` colours the surfaces by their lux.
         """
         if room.wall_height <= 0 or area.width <= 0 or area.height <= 0:
             return
@@ -361,8 +377,12 @@ class GLRenderer:
 
         self._use_area(area, clear=True)
         meshes = self._room_meshes(geometry)
-        self._draw_opaque(meshes, view_projection)
-        self._draw_furniture(furniture, view_projection, glass=False)
+        surface = None
+        if lux is not None:
+            surface = lux.surface_program(self.ctx, view[2, :3])  # view's +z: towards the camera
+            surface["light"].value = self.solid["light"].value
+        self._draw_opaque(meshes, view_projection, surface)
+        self._draw_furniture(furniture, view_projection, glass=False, program=surface)
 
         # On the floor, under the furniture: footprints and the person.
         floor_lines = []
@@ -431,17 +451,23 @@ class GLRenderer:
         if clear:
             self.target.clear(*_rgb(VIEW_BACKGROUND), 1.0, depth=1.0, viewport=rect)
 
-    def _draw_opaque(self, meshes: _RoomMeshes, view_projection: np.ndarray) -> None:
+    def _draw_opaque(
+        self,
+        meshes: _RoomMeshes,
+        view_projection: np.ndarray,
+        program: Optional[moderngl.Program] = None,
+    ) -> None:
         ctx = self.ctx
         ctx.enable(moderngl.DEPTH_TEST)
         ctx.disable(moderngl.BLEND | moderngl.CULL_FACE)
-        _set_matrix(self.solid["mvp"], view_projection)
-        _set_matrix(self.solid["model"], _IDENTITY)
-        self.solid["tint"].value = (0.0, 0.0, 0.0, 0.0)
+        program = program or self.solid
+        _set_matrix(program["mvp"], view_projection)
+        _set_matrix(program["model"], _IDENTITY)
+        program["tint"].value = (0.0, 0.0, 0.0, 0.0)
         # Faces are pushed slightly back so their outlines, which lie
         # exactly on them, always win the depth test.
         ctx.polygon_offset = (1.0, 1.0)
-        meshes.opaque.render()
+        meshes.opaque.render(program)
         ctx.polygon_offset = (0.0, 0.0)
         _set_matrix(self.line["mvp"], view_projection)
         meshes.lines.render()
@@ -490,22 +516,27 @@ class GLRenderer:
         return boxes
 
     def _draw_furniture(
-        self, furniture: Sequence[FurnitureView], view_projection: np.ndarray, glass: bool
+        self,
+        furniture: Sequence[FurnitureView],
+        view_projection: np.ndarray,
+        glass: bool,
+        program: Optional[moderngl.Program] = None,
     ) -> None:
+        program = program or self.solid
         for view in furniture:
             meshes = self._model_meshes(view.item.model)
             mesh = meshes.glass if glass else meshes.opaque
             if mesh.count == 0:
                 continue
             model = _placement(view.item.x, view.item.y, view.item.rotation)
-            _set_matrix(self.solid["mvp"], view_projection @ model)
-            _set_matrix(self.solid["model"], model)
+            _set_matrix(program["mvp"], view_projection @ model)
+            _set_matrix(program["model"], model)
             if view.tint is not None:
-                self.solid["tint"].value = (*_rgb(view.tint), 0.65)
+                program["tint"].value = (*_rgb(view.tint), 0.65)
             else:
-                self.solid["tint"].value = (0.0, 0.0, 0.0, 0.0)
-            mesh.render()
-        self.solid["tint"].value = (0.0, 0.0, 0.0, 0.0)
+                program["tint"].value = (0.0, 0.0, 0.0, 0.0)
+            mesh.render(program)
+        program["tint"].value = (0.0, 0.0, 0.0, 0.0)
 
     def _draw_translucent(
         self,

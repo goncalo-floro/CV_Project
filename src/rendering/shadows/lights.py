@@ -115,12 +115,14 @@ class PointLight:
         flux_lm: Luminous flux in lumens (used by shading / lux, not shadows).
         kelvin: Colour temperature (used by shading, not shadows).
         range_m: How far the shadow cameras see, in metres.
+        downward: Ceiling light, Lambertian downward (shading / lux only).
     """
 
     position: glm.vec3
     flux_lm: float = 800.0
     kelvin: float = 3000.0
     range_m: float = 10.0
+    downward: bool = False
 
     def __post_init__(self) -> None:
         if self.range_m <= SHADOW_NEAR_M:

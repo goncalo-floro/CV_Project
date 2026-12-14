@@ -56,6 +56,9 @@ CV_Project/
 │   │   ├── gbuffer_pass.py     # Fase "G-buffer"
 │   │   ├── material.py         # Material PBR (glTF metallic-roughness)
 │   │   ├── textures.py         # Texturas dos modelos na GPU (com cache)
+│   │   ├── photometry.py       # lm -> candela e lux de cada luz (partilhado)
+│   │   ├── lux_map.py          # Fase "Lux map": iluminância no plano de trabalho
+│   │   ├── indirect_light.py   # Estimativa da luz refletida (lux)
 │   │   ├── direct_light_pass.py# Luz direta provisória (fora da pipeline)
 │   │   └── scene_lights.py     # Luminárias -> luzes do renderer
 │   └── ui/
@@ -65,6 +68,7 @@ CV_Project/
 │       ├── first_person.py     # Câmara em primeira pessoa, andar e colisões
 │       ├── furniture_editor.py # Colocar, selecionar, mover, rodar e apagar móveis
 │       ├── gl_view.py          # Desenho 3D com ModernGL (sala, móveis, interface)
+│       ├── lux_legend.py       # Legenda do mapa de lux
 │       ├── main_window.py      # Janela e controlos
 │       ├── pipeline_panel.py   # Painel com as fases da pipeline
 │       ├── room_view.py        # Geometria da sala (faces, aberturas) e seleção com o rato
@@ -147,6 +151,7 @@ A barra lateral mostra os objetos de [models/catalog.json](models/catalog.json).
 | Apagar | `Delete`, ou o botão "Apagar" |
 | Desselecionar | Clicar num sítio vazio |
 | Cortar paredes | `C` alterna as paredes viradas para a câmara entre 0.30 m e a altura total |
+| Mapa de lux | Botão "Mapa de lux" ou `L` (ver [Mapa de lux](#mapa-de-lux)) |
 
 Cada móvel tem uma **caixa de colisão**: a caixa envolvente do modelo, rodada
 com ele. Enquanto se arrasta, o móvel fica **verde** se pode ficar ali e
@@ -211,6 +216,27 @@ portas, móveis ou na pessoa. Na primeira pessoa, cada luminária tem o seu shad
 (até 4 spots e 2 pontuais com sombra; o painel avisa quando uma luz fica sem); a imagem
 iluminada vem com a fase PBR.
 Detalhes e fotometria: [docs/luminarias/README.md](docs/luminarias/README.md).
+
+## Mapa de lux
+
+O botão **Mapa de lux** (ou `L`) no editor pinta cada superfície (chão, móveis, paredes)
+com a cor da **iluminância** (lux) que lá chega, com as sombras: a sombra de uma mesa
+aparece no chão e o tampo aparece iluminado. 0 lx (nenhuma luz) é preto; até 100 lx há cinco
+bandas escuras (do quase-preto < 5 lx ao violeta, com limites em 5, 10, 25 e 50 lx); daí para cima são as cores do slide 3: verde-água,
+verde, laranja-claro, laranja e vermelho ≥ 500 lx (o alvo da EN 12464-1 para ler e escrever).
+
+A legenda, no canto da vista, dá os números do **plano de trabalho** (0,80 m, logo acima
+das mesas, numa grelha de 25 cm): a média (Em), o mínimo, o máximo, a uniformidade
+U0 = Emín/Em (a norma pede ≥ 0,6) e a percentagem da sala com ≥ 500 lx; os botões −/+ sobem
+e descem o plano. O mapa conta as sombras (móveis e paredes) e soma uma **estimativa da luz
+refletida** pelas paredes, igual em toda a sala, com as refletâncias reais das superfícies
+(ver [docs/lux/README.md](docs/lux/README.md), secções 9 e 10). As luzes de teto pontuais emitem só
+para baixo (lambertianas). Atualiza-se ao largar um móvel ou uma luz e ao mudar os
+lúmens.
+
+Calcula-se na GPU, com as mesmas funções de sombra e a mesma fotometria da imagem, na fase
+"Lux map" da pipeline. Detalhes:
+[docs/lux/README.md](docs/lux/README.md).
 
 ## Sombras
 

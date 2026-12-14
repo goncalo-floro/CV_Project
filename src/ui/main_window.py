@@ -7,8 +7,9 @@ transparent surface (:meth:`MainWindow.draw`) that is laid over it.
 
 Layout of the window, from top to bottom:
 
-* header: title, name of the open file, "Abrir projeto", "Primeira pessoa"
-  (or "Voltar" in first-person mode) and "Sair" buttons;
+* header: title, name of the open file, "Abrir projeto", "Mapa de lux"
+  (editor only), "Primeira pessoa" (or "Voltar" in first-person mode) and
+  "Sair" buttons;
 * panel: one line with the room summary and, below it, the 3D room view;
   on its right, the furniture sidebar (see ``sidebar``), or in first-person
   mode the render pipeline panel (see ``pipeline_panel``);
@@ -28,15 +29,18 @@ from .first_person import FirstPersonCamera
 from .furniture_editor import FurnitureEditor
 from .pipeline_panel import PipelinePanel
 from .gl_view import GLRenderer
+from .lux_legend import LuxLegend
 from .room_view import FurnitureView
 from .sidebar import Sidebar
 
 
 # Works both as ``python src/main.py`` and as ``python -m src.main``.
 if __package__ and __package__.startswith("src."):
+    from ..rendering.lux_map import LuxGrid, LuxMapPass
     from ..rendering.pipeline import RenderPipeline
     from ..room_input import RoomPlan
 else:
+    from rendering.lux_map import LuxGrid, LuxMapPass
     from rendering.pipeline import RenderPipeline
     from room_input import RoomPlan
 
@@ -51,6 +55,8 @@ BUTTON_COLOR = (56, 117, 219)
 BUTTON_HOVER_COLOR = (75, 136, 238)
 EXIT_COLOR = (150, 57, 62)
 EXIT_HOVER_COLOR = (185, 71, 77)
+LUX_ON_COLOR = (196, 120, 40)
+LUX_ON_HOVER_COLOR = (220, 140, 55)
 ERROR_COLOR = (120, 45, 50)
 WARNING_COLOR = (112, 84, 28)
 # The window lists at most this many warnings; the console has them all.
@@ -68,6 +74,7 @@ class WindowLayout:
     panel: pygame.Rect  # summary line + 3D view + controls line
     room_area: pygame.Rect  # the 3D view inside the panel
     sidebar: pygame.Rect
+    lux_button: pygame.Rect  # "Mapa de lux" (editor only)
 
 
 class MainWindow:
@@ -83,6 +90,9 @@ class MainWindow:
         self.pipeline_panel = PipelinePanel()
         # Walls in front of the camera cut low (toggled with C).
         self.cut_walls = True
+        # Toggled with the "Mapa de lux" button or L.
+        self.lux_map = False
+        self.lux_legend = LuxLegend()
         # Clickable area of the warnings box, or None when it is not shown.
         self.warning_rect: Optional[pygame.Rect] = None
 
@@ -94,7 +104,8 @@ class MainWindow:
         width, height = size
         exit_rect = pygame.Rect(max(16, width - 88), 16, 64, 32)
         view_rect = pygame.Rect(max(16, exit_rect.left - 142), 16, 130, 32)
-        open_rect = pygame.Rect(max(16, view_rect.left - 132), 16, 120, 32)
+        lux_rect = pygame.Rect(max(16, view_rect.left - 122), 16, 110, 32)
+        open_rect = pygame.Rect(max(16, lux_rect.left - 132), 16, 120, 32)
         panel = pygame.Rect(
             24, 64, max(1, width - 48 - SIDEBAR_WIDTH - 12), max(1, height - 80)
         )
@@ -106,7 +117,9 @@ class MainWindow:
             max(0, panel.width - 24),
             max(0, panel.height - 62),
         )
-        return WindowLayout(open_rect, view_rect, exit_rect, panel, room_area, sidebar)
+        return WindowLayout(
+            open_rect, view_rect, exit_rect, panel, room_area, sidebar, lux_rect
+        )
 
     def draw(
         self,
@@ -120,6 +133,7 @@ class MainWindow:
         first_person: Optional[FirstPersonCamera] = None,
         pipeline: Optional[RenderPipeline] = None,
         mouse_locked: bool = False,
+        lux: Optional[LuxGrid] = None,
     ) -> None:
         """Draw the 2D interface of one frame (everything but the 3D view,
         whose rectangle is left transparent; see :meth:`draw_view`).
@@ -139,6 +153,7 @@ class MainWindow:
                 first-person mode.
             mouse_locked: In first person, whether the mouse is captured
                 (otherwise a hint says how to capture it again).
+            lux: The lux map shown in the editor, or ``None``.
         """
         layout = self.layout(screen.get_size())
         # Header.
@@ -152,6 +167,15 @@ class MainWindow:
         if first_person is None:
             self._draw_button(
                 screen, layout.open_button, "Abrir projeto", BUTTON_COLOR, BUTTON_HOVER_COLOR
+            )
+        if room is not None and first_person is None:
+            on = self.lux_map
+            self._draw_button(
+                screen,
+                layout.lux_button,
+                "Mapa de lux",
+                LUX_ON_COLOR if on else BUTTON_COLOR,
+                LUX_ON_HOVER_COLOR if on else BUTTON_HOVER_COLOR,
             )
         if room is not None:
             self._draw_button(
@@ -195,12 +219,17 @@ class MainWindow:
             )
             controls = (
                 "Direito: orbitar   Roda: zoom   R: repor vista   "
-                "C: paredes   Q/E: rodar   Delete: apagar"
+                "C: paredes   L: mapa de lux   Q/E: rodar   Delete: apagar"
             )
         screen.blit(
             self.small_font.render(controls, True, SUBTITLE_COLOR),
             (panel.left + 14, panel.bottom - 20),
         )
+
+        if room is not None and first_person is None and lux is not None:
+            self.lux_legend.draw(screen, layout.room_area, lux)
+        else:
+            self.lux_legend.hide()
 
         # Message boxes are stacked upwards from the bottom of the window:
         # the error box first, then the warnings box just above it.
@@ -222,13 +251,15 @@ class MainWindow:
         editor: FurnitureEditor,
         first_person: Optional[FirstPersonCamera] = None,
         image=None,
+        lux: Optional[LuxMapPass] = None,
     ) -> None:
         """Draw the 3D view in ``layout.room_area`` with ``renderer``.
 
         In first person, ``image`` is the render pipeline's output (a
         ``moderngl.Texture``); when there is one it is shown instead of
         the preview. In the editor, the camera's fit is updated, so the
-        mouse picking matches what is on screen.
+        mouse picking matches what is on screen; ``lux`` colours the
+        surfaces by their lux.
         """
         if room is None:
             return
@@ -254,6 +285,7 @@ class MainWindow:
                 self.cut_walls,
                 editor.player_view(),
                 editor.light_views(),
+                lux,
             )
 
     def _draw_hint(self, screen: pygame.Surface, area: pygame.Rect, text: str) -> None:

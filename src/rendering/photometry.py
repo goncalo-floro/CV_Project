@@ -59,12 +59,12 @@ class LightParams:
 
 
 def luminous_intensity(light: Any) -> float:
-    """Candela from lumens, spread uniformly over the cone (PBR pass)."""
+    """Candela from lumens (peak, for a ceiling light)."""
     if is_spot(light):
-        solid_angle = 2 * pi * (1 - cos(radians(light.outer_angle_deg)))
-    else:
-        solid_angle = 4 * pi
-    return light.flux_lm / solid_angle
+        return spot_intensity_cd(light.flux_lm, light.inner_angle_deg, light.outer_angle_deg)
+    if getattr(light, "downward", False):
+        return downward_intensity_cd(light.flux_lm)
+    return point_intensity_cd(light.flux_lm)
 
 
 def light_params(light: Any) -> LightParams:

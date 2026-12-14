@@ -1,8 +1,9 @@
 """PBR shading pass (owner: Gonçalo Floro).
 
 Lights every pixel of the G-buffer with ``frame.lights``: glTF
-metallic-roughness BRDF (Cook-Torrance), lux from ``rendering.photometry``,
-shadows from ``ShadowMapPass``, a diffuse + specular ambient, then exposure,
+metallic-roughness BRDF (Cook-Torrance), lux from ``rendering.photometry``
+(the lux map's), shadows from ``ShadowMapPass``, the lux map's reflected-light
+estimate as a diffuse + specular ambient, then exposure,
 tone mapping and sRGB. Returns the image as a ``moderngl.Texture``.
 
 Reads the G-buffer of ``GBufferPass`` (``rendering.gbuffer.targets``), or
@@ -18,18 +19,20 @@ Without them (no G-buffer yet) or without lights, ``previous`` is handed on.
 Texture units: 0..3 G-buffer, 8..13 shadow maps.
 """
 
-from typing import Any, List, Optional, Sequence, Tuple
+from typing import Any, List, Optional, Tuple
 
 import moderngl
 
-from .photometry import light_params
+from .indirect_light import ambient_lux
+from .photometry import GLSL_DIRECT_LIGHT, set_light_uniforms
 from .pipeline import PassSetting, RenderPass
 from .shadow_pass import ShadowMapPass
 from .shadows import glsl_system_library
 
-MAX_LIGHTS = 16
-AMBIENT_LX = 6.0
-EXPOSURE = 0.12
+MAX_LIGHTS = 64  # same as the lux map
+EV100 = 6.0  # home interior
+EXPOSURE = 1.0 / (1.2 * 2.0**EV100)  # physical camera, ISO 100
+AMBIENT_LX = 6.0  # without a room (e.g. the sandbox)
 EXPOSURE_STEP = 2 ** 0.5  # half a stop per click
 TONE_MAPPINGS = ("ACES", "exponencial")
 PCF_RADIUS = 1
@@ -58,6 +61,7 @@ const float AMBIENT_ABOVE = %(ambient_above)f;
 const float AMBIENT_BELOW = %(ambient_below)f;
 
 %(library)s
+%(direct_light)s
 
 uniform sampler2D u_gb_albedo;
 uniform sampler2D u_gb_normal;
@@ -70,16 +74,6 @@ uniform float u_exposure;
 uniform int u_tone_mapping;     // 0 = ACES, 1 = exponential
 uniform float u_min_roughness;
 uniform vec3 u_background;      // sRGB
-
-uniform int u_light_count;
-uniform int u_is_point[MAX_LIGHTS];
-uniform int u_slot[MAX_LIGHTS];         // -1 = no shadow
-uniform vec3 u_pos[MAX_LIGHTS];
-uniform vec3 u_dir[MAX_LIGHTS];
-uniform float u_cos_inner[MAX_LIGHTS];
-uniform float u_cos_outer[MAX_LIGHTS];
-uniform float u_intensity[MAX_LIGHTS];  // candela
-uniform vec3 u_light_rgb[MAX_LIGHTS];
 
 out vec4 frag_color;
 
@@ -214,23 +208,11 @@ void main() {
         if (i >= u_light_count) {
             break;
         }
-        vec3 to_light = u_pos[i] - P;
-        float dist2 = max(dot(to_light, to_light), 1e-4);
-        vec3 L = to_light * inversesqrt(dist2);
-        float NdotL = dot(N, L);
-        if (NdotL <= 0.0) {
-            continue;
-        }
-        float E = u_intensity[i] * NdotL / dist2;  // lux
-        if (u_is_point[i] == 1) {
-            E *= point_visibility(u_slot[i], P, N);
-        } else {
-            E *= smoothstep(u_cos_outer[i], u_cos_inner[i], dot(-L, u_dir[i]));
-            E *= spot_visibility(u_slot[i], P, N);
-        }
+        float E = direct_illuminance(i, P, N);  // lux, as in the lux map
         if (E <= 0.0) {
             continue;
         }
+        vec3 L = normalize(u_pos[i] - P);
         radiance += brdf(N, V, L, albedo, metallic, roughness) * E * u_light_rgb[i];
     }
     radiance += ambient(N, V, albedo, metallic, roughness) * ao;
@@ -257,7 +239,7 @@ class PBRShadingPass(RenderPass):
         self.shadow_pass = shadow_pass
         self.exposure = EXPOSURE
         self.tone_mapping = TONE_MAPPINGS[0]
-        self.ambient_lx = AMBIENT_LX
+        self.ambient_lx = 0.0  # reflected lux of the last frame
         self.ctx: Optional[moderngl.Context] = None
         self.program: Optional[moderngl.Program] = None
         self.texture: Optional[moderngl.Texture] = None
@@ -281,7 +263,9 @@ class PBRShadingPass(RenderPass):
         system = self.shadow_pass.system_for(ctx)
         system.bind(program, PCF_RADIUS)
         shadows_on = self.shadow_pass.enabled and len(system.maps) == len(lights)
-        self._set_lights(lights, system if shadows_on else None)
+        set_light_uniforms(program, lights, system if shadows_on else None)
+        room = getattr(frame, "room", None)
+        self.ambient_lx = ambient_lux(room, frame.lights) if room is not None else AMBIENT_LX
 
         _set(program, "u_eye", tuple(float(v) for v in frame.camera.eye))
         _set(program, "u_ambient_lx", float(self.ambient_lx))
@@ -337,6 +321,7 @@ class PBRShadingPass(RenderPass):
                     "ambient_above": AMBIENT_ABOVE,
                     "ambient_below": AMBIENT_BELOW,
                     "library": glsl_system_library(),
+                    "direct_light": GLSL_DIRECT_LIGHT,
                 },
             )
             self._triangle = ctx.vertex_array(self.program, [])
@@ -346,36 +331,6 @@ class PBRShadingPass(RenderPass):
                     item.release()
             self.texture = ctx.texture(size, 4)
             self._framebuffer = ctx.framebuffer(color_attachments=[self.texture])
-
-    def _set_lights(self, lights: Sequence[Any], system) -> None:
-        rows = []
-        for index, light in enumerate(lights):
-            params = light_params(light)
-            slot = system.slot_of(index) if system is not None else -1
-            rows.append(
-                (
-                    int(params.is_point),
-                    slot,
-                    params.position,
-                    params.direction,
-                    params.cos_inner,
-                    params.cos_outer,
-                    params.intensity_cd,
-                    params.color,
-                )
-            )
-        _set(self.program, "u_light_count", len(rows))
-        names = (
-            "u_is_point", "u_slot", "u_pos", "u_dir",
-            "u_cos_inner", "u_cos_outer", "u_intensity", "u_light_rgb",
-        )
-        for column, name in enumerate(names):
-            uniform = self.program.get(name, None)
-            if uniform is None:
-                continue
-            values = [row[column] for row in rows]
-            values += [values[-1]] * (uniform.array_length - len(values))
-            uniform.value = values
 
 
 def _set(program: moderngl.Program, name: str, value: Any) -> None:

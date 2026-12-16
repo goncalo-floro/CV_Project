@@ -10,7 +10,10 @@ The plan (see the project presentation) is a deferred renderer:
 3. :class:`PBRShadingPass`: light every pixel of the G-buffer with every
    lamp (lumens, Kelvin), with the glTF metallic-roughness model and the
    shadow maps.
-4. :class:`LuxMapPass`: illuminance (lux), as a colour map in the editor.
+4. :class:`TransparentPass`: a forward pass that draws the see-through
+   surfaces (window glass, glass tabletops), lit the same way, blended over
+   the PBR image (they cannot go into the G-buffer).
+5. :class:`LuxMapPass`: illuminance (lux), as a colour map in the editor.
 
 A pass that is not implemented yet hands the previous output on
 unchanged (:meth:`RenderPass.run`). Each pass can be switched off
@@ -20,8 +23,9 @@ unchanged.
 
 Implemented so far: the shadow maps (``rendering.shadow_pass``, which need
 lights in the frame, ``Frame.lights``), the G-buffer
-(``rendering.gbuffer_pass``), the PBR shading (``rendering.pbr_pass``) and
-the lux map (``rendering.lux_map``, a by-product: it hands the image on).
+(``rendering.gbuffer_pass``), the PBR shading (``rendering.pbr_pass``), the
+transparent surfaces (``rendering.transparent_pass``) and the lux map
+(``rendering.lux_map``, a by-product: it hands the image on).
 When the passes end with a G-buffer instead of an image, the pipeline's
 image is one attachment of it, chosen with
 :meth:`RenderPipeline.cycle_debug_mode` (``rendering.gbuffer.GBufferDebugView``).
@@ -114,10 +118,15 @@ def _default_passes() -> List[RenderPass]:
     from .lux_map import LuxMapPass
     from .pbr_pass import PBRShadingPass
     from .shadow_pass import ShadowMapPass
+    from .transparent_pass import TransparentPass
 
     shadows = ShadowMapPass()
-    # The G-buffer reuses the shadow pass's scene (same geometry).
-    return [shadows, GBufferPass(shadows), PBRShadingPass(shadows), LuxMapPass(shadows)]
+    # The G-buffer reuses the shadow pass's scene (same geometry); the
+    # transparent pass draws with the G-buffer's camera and depth, over the
+    # PBR pass's image.
+    gbuffer = GBufferPass(shadows)
+    pbr = PBRShadingPass(shadows)
+    return [shadows, gbuffer, pbr, TransparentPass(shadows, gbuffer, pbr), LuxMapPass(shadows)]
 
 
 @dataclass

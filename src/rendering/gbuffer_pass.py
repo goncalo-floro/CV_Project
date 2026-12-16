@@ -66,6 +66,9 @@ class GBufferPass(RenderPass):
         self.textures: Optional[TextureCache] = None
         self.gbuffer: Optional[GBuffer] = None
         self.error: Optional[str] = None
+        # Camera of the last fill (projection @ view, maths layout), so later
+        # passes that draw geometry over the image use exactly the same one.
+        self.view_proj: Optional[np.ndarray] = None
         self._vaos: Dict[Tuple[int, int], moderngl.VertexArray] = {}
         self._scene: Optional[GpuScene] = None  # the scene the VAOs belong to
 
@@ -102,9 +105,8 @@ class GBufferPass(RenderPass):
         ctx.cull_face = "back"
         gbuffer.clear()
 
-        self.program["u_view_proj"].write(
-            column_major(projection @ frame.camera.view_matrix())
-        )
+        self.view_proj = projection @ frame.camera.view_matrix()
+        self.program["u_view_proj"].write(column_major(self.view_proj))
         # Room: closed solids, so the faces turned away can be skipped.
         for obj in scene.room_objects:
             # Translucent ones (window glass) cannot go into a G-buffer.
@@ -189,16 +191,7 @@ class GBufferPass(RenderPass):
         key = (id(mesh), id(indices))
         vao = self._vaos.get(key)
         if vao is None:
-            content = [
-                (mesh.positions, "3f", "in_position"),
-                (mesh.normals, "3f", "in_normal"),
-                (mesh.colors, "3f", "in_color"),
-            ]
-            if mesh.uvs is not None:
-                content.append((mesh.uvs, "2f", "in_uv"))
-            vao = self.ctx.vertex_array(
-                self.program, content, index_buffer=indices, index_element_size=4
-            )
+            vao = mesh_vertex_array(self.ctx, self.program, mesh, indices)
             self._vaos[key] = vao
         return vao
 
@@ -206,6 +199,25 @@ class GBufferPass(RenderPass):
         for vao in self._vaos.values():
             vao.release()
         self._vaos.clear()
+
+
+def mesh_vertex_array(
+    ctx: moderngl.Context,
+    program: moderngl.Program,
+    mesh: GpuMesh,
+    indices: moderngl.Buffer,
+) -> moderngl.VertexArray:
+    """Vertex array of ``mesh`` (its ``indices`` triangles) for a program with
+    ``gbuffer.vert``'s inputs. Meshes without texture coordinates (the room)
+    leave ``in_uv`` unbound: the shader then reads (0, 0)."""
+    content = [
+        (mesh.positions, "3f", "in_position"),
+        (mesh.normals, "3f", "in_normal"),
+        (mesh.colors, "3f", "in_color"),
+    ]
+    if mesh.uvs is not None:
+        content.append((mesh.uvs, "2f", "in_uv"))
+    return ctx.vertex_array(program, content, index_buffer=indices, index_element_size=4)
 
 
 def _near_far(projection: np.ndarray) -> Tuple[float, float]:

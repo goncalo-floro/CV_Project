@@ -6,8 +6,11 @@ Like ``rendering.shadows``, this package has no pygame or ``ui`` imports:
 the caller gives it a ``moderngl.Context``.
 
 Shaders (``shaders/``):
-  - ``gbuffer.vert`` / ``gbuffer.frag``: draw the scene into the G-buffer
-    (uniforms and texture units as in ``rendering.material.Material.bind``);
+  - ``gbuffer.vert`` / ``gbuffer.frag``: draw the scene into the G-buffer;
+  - ``material.glsl``: the material uniforms (as in
+    ``rendering.material.Material.bind``) and ``sample_surface``, pasted in
+    front of ``gbuffer.frag`` (after ``rendering.shading_glsl.GLSL_SRGB``)
+    and of any other shader that draws scene geometry;
   - ``fullscreen.vert`` + ``gbuffer_debug.frag``: show one attachment
     (:class:`GBufferDebugView`).
 

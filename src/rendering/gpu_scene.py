@@ -20,9 +20,13 @@ Design (see docs/sombras/integracao.md):
   - the room is built from the ``RoomPlan``: outer walls, interior walls,
     the holes of doors and windows (light goes through them), window glass
     (drawn, but casts no shadow) and, optionally, the ceiling;
-  - every opaque room object carries a PBR :class:`Material` (metallic,
+  - every room object carries a PBR :class:`Material` (metallic,
     roughness) for the G-buffer; its colour stays in the per-vertex
-    ``colors``. Window glass has none: it is not drawn into the G-buffer.
+    ``colors``. Window glass has :data:`GLASS_MATERIAL` (alphaMode BLEND):
+    it is not drawn into the G-buffer but by a forward pass, blended;
+  - furniture's full-detail glTF meshes are split into opaque parts
+    (:meth:`GpuScene.detailed_parts`, for the G-buffer) and translucent
+    ones (:meth:`GpuScene.transparent_parts`, for the forward pass).
 
 World convention: metres, Z up, floor at z = 0.
 """
@@ -34,7 +38,7 @@ import glm
 import moderngl
 import numpy as np
 
-from .material import Material
+from .material import BLEND, Material
 
 if __package__ and __package__.startswith("src."):
     from ..scene.catalog import load_detailed_parts
@@ -50,6 +54,27 @@ GLASS_COLOR = (0.55, 0.70, 0.78)
 FLOOR_THICKNESS = 0.05  # the floor is a thin closed slab under z = 0
 # Room surfaces are dielectric (not metal) and fairly matte.
 ROOM_ROUGHNESS = 0.85
+# Window glass: a dielectric, smooth and mostly see-through (alpha = how
+# much of the glass's own lit colour covers what is behind it). Its tint
+# is GLASS_COLOR, in the mesh's per-vertex colours.
+GLASS_MATERIAL = Material(
+    base_color_factor=(1.0, 1.0, 1.0, 0.15),
+    metallic=0.0,
+    roughness=0.05,
+    alpha_mode=BLEND,
+    double_sided=True,
+    name="glass",
+)
+# For the glass faces of simplified furniture meshes (drawn when a model's
+# glTF file cannot be read): same glass, colour from the mesh.
+FALLBACK_GLASS_MATERIAL = Material(
+    base_color_factor=(1.0, 1.0, 1.0, 0.15),
+    metallic=0.0,
+    roughness=0.05,
+    alpha_mode=BLEND,
+    double_sided=True,
+    name="furniture glass",
+)
 
 
 @dataclass(eq=False)
@@ -74,6 +99,8 @@ class GpuMesh:
             exactly two triangles with opposite directions).
         uvs: float32 u, v per vertex (texture coordinates), or ``None``
             when the mesh has no textures (the room).
+        center: Centre of the mesh's bounding box, local space (metres),
+            to sort transparent meshes by distance from the camera.
     """
 
     positions: moderngl.Buffer
@@ -85,6 +112,7 @@ class GpuMesh:
     closed: bool
     glass_indices: Optional[moderngl.Buffer] = None
     uvs: Optional[moderngl.Buffer] = None
+    center: Tuple[float, float, float] = (0.0, 0.0, 0.0)
 
     def release(self) -> None:
         for buffer in (self.positions, self.normals, self.colors, self.indices):
@@ -92,6 +120,10 @@ class GpuMesh:
         for buffer in (self.shadow_indices, self.glass_indices, self.uvs):
             if buffer is not None:
                 buffer.release()
+
+
+# (mesh, material) pairs of one catalogue model's full-detail glTF parts.
+_Parts = List[Tuple[GpuMesh, Material]]
 
 
 @dataclass(eq=False)
@@ -109,7 +141,8 @@ class SceneObject:
     # viewer can hide the walls standing between the camera and the room.
     wall_normal: Optional[Tuple[float, float]] = None
     wall_point: Optional[Tuple[float, float]] = None
-    # PBR material for the G-buffer (None: not drawn there, e.g. glass).
+    # PBR material (None: not drawn with PBR). Opaque ones go into the
+    # G-buffer; BLEND ones (window glass) are drawn by the forward pass.
     material: Optional[Material] = None
     # Furniture only: the catalogue model (scene.catalog.FurnitureModel) it
     # is a copy of, for its full-detail meshes (GpuScene.detailed_parts).
@@ -160,9 +193,10 @@ class GpuScene:
         self.room_objects: List[SceneObject] = _room_objects(ctx, room, ceiling)
         self.furniture_objects: List[SceneObject] = []
         self._model_meshes: Dict[str, GpuMesh] = {}  # catalogue id -> mesh
-        # catalogue id -> full-detail (mesh, material) list, or None if the
-        # model's file could not be read (callers then use the simple mesh).
-        self._detailed: Dict[str, Optional[List[Tuple[GpuMesh, Material]]]] = {}
+        # catalogue id -> full-detail (opaque, translucent) (mesh, material)
+        # lists, or None if the model's file could not be read (callers then
+        # use the simple mesh).
+        self._detailed: Dict[str, Optional[Tuple[_Parts, _Parts]]] = {}
         self._furniture_state: Tuple = ()
         self.version = 0
 
@@ -196,14 +230,28 @@ class GpuScene:
         """Everything that blocks light (objects made only of glass do not)."""
         return [obj for obj in self.objects if obj.casts_shadow]
 
-    def detailed_parts(self, model) -> Optional[List[Tuple[GpuMesh, Material]]]:
-        """The full-detail meshes of catalogue ``model`` with their PBR
-        materials, uploaded on first use and shared by every placed copy.
+    def detailed_parts(self, model) -> Optional[_Parts]:
+        """The opaque full-detail meshes of catalogue ``model`` with their
+        PBR materials, uploaded on first use and shared by every placed copy.
 
         Translucent parts (glTF alphaMode BLEND, e.g. glass tabletops) are
-        left out: they cannot go into a G-buffer. Returns None if the model's
-        glTF file cannot be read (the reason is printed once).
+        not here: they cannot go into a G-buffer (see
+        :meth:`transparent_parts`). Returns None if the model's glTF file
+        cannot be read (the reason is printed once).
         """
+        split = self._detailed_split(model)
+        return None if split is None else split[0]
+
+    def transparent_parts(self, model) -> Optional[_Parts]:
+        """The translucent (glTF alphaMode BLEND) full-detail meshes of
+        catalogue ``model`` with their materials, for a forward pass; an
+        empty list when the model has none. Same caching and ``None`` as
+        :meth:`detailed_parts`."""
+        split = self._detailed_split(model)
+        return None if split is None else split[1]
+
+    def _detailed_split(self, model) -> Optional[Tuple[_Parts, _Parts]]:
+        """(opaque, translucent) parts of ``model``, loaded on first use."""
         if model.id in self._detailed:
             return self._detailed[model.id]
         try:
@@ -212,17 +260,16 @@ class GpuScene:
             print("Aviso (modelo '{}'): sem malha detalhada: {}".format(model.name, error))
             self._detailed[model.id] = None
             return None
-        parts = []
+        opaque: _Parts = []
+        translucent: _Parts = []
         for part in loaded:
             material = Material.from_trimesh(part.material)
-            if material.is_blend:
-                continue
             mesh = _upload_indexed(
                 self.ctx, part.positions, part.normals, part.faces, part.uvs
             )
-            parts.append((mesh, material))
-        self._detailed[model.id] = parts
-        return parts
+            (translucent if material.is_blend else opaque).append((mesh, material))
+        self._detailed[model.id] = (opaque, translucent)
+        return opaque, translucent
 
     def release(self) -> None:
         for obj in self.room_objects:
@@ -230,9 +277,10 @@ class GpuScene:
         for mesh in self._model_meshes.values():
             mesh.release()
         self._model_meshes.clear()
-        for parts in self._detailed.values():
-            for mesh, _ in parts or ():
-                mesh.release()
+        for split in self._detailed.values():
+            for parts in split or ():
+                for mesh, _ in parts:
+                    mesh.release()
         self._detailed.clear()
 
     def _mesh_for(self, model) -> GpuMesh:
@@ -305,6 +353,7 @@ def _upload_flat(
         shadow_indices=ctx.buffer(shadow.astype("u4").tobytes()) if len(shadow) else None,
         closed=is_closed(faces),
         glass_indices=ctx.buffer(glass.astype("u4").tobytes()) if len(glass) else None,
+        center=_box_center(positions),
     )
 
 
@@ -355,7 +404,17 @@ def _upload_indexed(
             if uvs is not None
             else None
         ),
+        center=_box_center(positions),
     )
+
+
+def _box_center(positions: np.ndarray) -> Vec3:
+    """Centre of the axis-aligned bounding box of ``(N, 3)`` points
+    (the origin when there are none)."""
+    if len(positions) == 0:
+        return (0.0, 0.0, 0.0)
+    low, high = positions.min(axis=0), positions.max(axis=0)
+    return tuple(float(v) for v in (low + high) / 2.0)
 
 
 def is_closed(faces: np.ndarray) -> bool:
@@ -506,7 +565,10 @@ def _room_objects(ctx: moderngl.Context, room, ceiling: bool) -> List[SceneObjec
 
     if glass.faces:
         objects.append(
-            SceneObject("window glass", glass.upload(ctx, GLASS_COLOR, opaque=False), glm.mat4(1.0))
+            SceneObject(
+                "window glass", glass.upload(ctx, GLASS_COLOR, opaque=False), glm.mat4(1.0),
+                material=GLASS_MATERIAL,
+            )
         )
     return objects
 

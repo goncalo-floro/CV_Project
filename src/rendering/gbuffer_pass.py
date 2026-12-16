@@ -9,8 +9,9 @@ The geometry is the shadow pass's :class:`rendering.gpu_scene.GpuScene`
 (``ShadowMapPass.scene_for``), so what is lit is exactly what casts the
 shadows. What is drawn:
 
-* every room object with a ``material`` (walls, floor, ceiling); window
-  glass has none and is left out (translucency cannot go into a G-buffer);
+* every room object with an opaque ``material`` (walls, floor, ceiling);
+  window glass (a BLEND material) is left out: translucency cannot go into
+  a G-buffer, so it is for a forward pass;
 * the furniture: its full-detail glTF meshes with their PBR materials and
   textures (``GpuScene.detailed_parts``); glass parts are left out. If a
   model's file cannot be read, its simplified catalogue mesh (flat colours)
@@ -26,6 +27,7 @@ from .gbuffer import GBuffer, load_shader
 from .gpu_scene import GpuMesh, GpuScene, column_major
 from .material import Material
 from .pipeline import RenderPass
+from .shading_glsl import GLSL_SRGB
 from .shadow_pass import ShadowMapPass
 from .textures import TextureCache
 
@@ -105,7 +107,8 @@ class GBufferPass(RenderPass):
         )
         # Room: closed solids, so the faces turned away can be skipped.
         for obj in scene.room_objects:
-            if obj.material is not None:
+            # Translucent ones (window glass) cannot go into a G-buffer.
+            if obj.material is not None and not obj.material.is_blend:
                 self._draw(
                     obj.model, obj.mesh, obj.mesh.shadow_indices, obj.material,
                     cull=obj.mesh.closed,
@@ -147,7 +150,11 @@ class GBufferPass(RenderPass):
         self.ctx = ctx
         self.program = ctx.program(
             vertex_shader=load_shader("gbuffer.vert"),
-            fragment_shader=load_shader("gbuffer.frag"),
+            # GLSL has no #include: the shared pieces are pasted in front.
+            fragment_shader="#version 330 core\n"
+            + GLSL_SRGB
+            + load_shader("material.glsl")
+            + load_shader("gbuffer.frag"),
         )
         self.textures = TextureCache(ctx)
         self.gbuffer = GBuffer(ctx)

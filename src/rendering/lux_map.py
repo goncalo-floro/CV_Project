@@ -413,7 +413,9 @@ class LuxMapPass(RenderPass):
 
 
 def lux_pass_of(pipeline: Any) -> Optional[LuxMapPass]:
-    return next((p for p in pipeline.passes if isinstance(p, LuxMapPass)), None)
+    """The pipeline's lux pass (``RenderPipeline.lux_pass``; it is not one of
+    the first-person ``passes``)."""
+    return getattr(pipeline, "lux_pass", None)
 
 
 def update_lux(pipeline: Any, frame: Any) -> Optional[LuxGrid]:

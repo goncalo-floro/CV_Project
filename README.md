@@ -183,10 +183,9 @@ O corpo é um círculo de 25 cm de raio: não atravessa paredes nem móveis e
 desliza ao longo deles.
 
 Em cada frame corre a pipeline de [src/rendering/pipeline.py](src/rendering/pipeline.py)
-(Shadow maps → G-buffer → PBR shading → Lux map). Já estão feitas as fases
-Shadow maps e G-buffer; PBR e Lux map ainda são *placeholders*. Enquanto não houver
-PBR, a imagem da vista é uma das texturas do G-buffer (ver [G-buffer](#g-buffer)),
-escolhida com `G`. A janela é uma janela OpenGL e cada fase recebe o contexto ModernGL
+(Shadow maps → G-buffer → PBR shading → Blending). O mapa de lux não faz
+parte desta pipeline: só serve no editor. Com a fase PBR desligada, a imagem da vista é
+uma das texturas do G-buffer (ver [G-buffer](#g-buffer)), escolhida com `G`. A janela é uma janela OpenGL e cada fase recebe o contexto ModernGL
 em `Frame.context`; quando a pipeline devolve uma `moderngl.Texture`, é essa imagem
 que aparece na vista. Se não devolver nenhuma (por exemplo, com o G-buffer
 desligado), a vista mostra a pré-visualização feita com ModernGL
@@ -234,8 +233,9 @@ refletida** pelas paredes, igual em toda a sala, com as refletâncias reais das 
 para baixo (lambertianas). Atualiza-se ao largar um móvel ou uma luz e ao mudar os
 lúmens.
 
-Calcula-se na GPU, com as mesmas funções de sombra e a mesma fotometria da imagem, na fase
-"Lux map" da pipeline. Detalhes:
+Calcula-se na GPU, com as mesmas funções de sombra e a mesma fotometria da imagem, pela
+`LuxMapPass` (`src/rendering/lux_map.py`), que o editor corre com a fase de sombras (não
+corre na vista em primeira pessoa). Detalhes:
 [docs/lux/README.md](docs/lux/README.md).
 
 ## Sombras

@@ -13,7 +13,12 @@ The plan (see the project presentation) is a deferred renderer:
 4. :class:`TransparentPass`: a forward pass that draws the see-through
    surfaces (window glass, glass tabletops), lit the same way, blended over
    the PBR image (they cannot go into the G-buffer).
-5. :class:`LuxMapPass`: illuminance (lux), as a colour map in the editor.
+
+The lux map (:class:`LuxMapPass`, illuminance as a colour map) is not one
+of these passes: it only matters in the editor, so the first-person view
+does not run it. The pipeline keeps it in :attr:`RenderPipeline.lux_pass`
+(sharing the shadow pass), and the editor runs it with
+``rendering.lux_map.update_lux``.
 
 A pass that is not implemented yet hands the previous output on
 unchanged (:meth:`RenderPass.run`). Each pass can be switched off
@@ -23,9 +28,8 @@ unchanged.
 
 Implemented so far: the shadow maps (``rendering.shadow_pass``, which need
 lights in the frame, ``Frame.lights``), the G-buffer
-(``rendering.gbuffer_pass``), the PBR shading (``rendering.pbr_pass``), the
-transparent surfaces (``rendering.transparent_pass``) and the lux map
-(``rendering.lux_map``, a by-product: it hands the image on).
+(``rendering.gbuffer_pass``), the PBR shading (``rendering.pbr_pass``) and
+the transparent surfaces (``rendering.transparent_pass``).
 When the passes end with a G-buffer instead of an image, the pipeline's
 image is one attachment of it, chosen with
 :meth:`RenderPipeline.cycle_debug_mode` (``rendering.gbuffer.GBufferDebugView``).
@@ -115,7 +119,6 @@ def _default_passes() -> List[RenderPass]:
     """The pipeline's passes, in order. Imported here, not at the top,
     because those modules import :class:`RenderPass` from this one."""
     from .gbuffer_pass import GBufferPass
-    from .lux_map import LuxMapPass
     from .pbr_pass import PBRShadingPass
     from .shadow_pass import ShadowMapPass
     from .transparent_pass import TransparentPass
@@ -126,7 +129,7 @@ def _default_passes() -> List[RenderPass]:
     # PBR pass's image.
     gbuffer = GBufferPass(shadows)
     pbr = PBRShadingPass(shadows)
-    return [shadows, gbuffer, pbr, TransparentPass(shadows, gbuffer, pbr), LuxMapPass(shadows)]
+    return [shadows, gbuffer, pbr, TransparentPass(shadows, gbuffer, pbr)]
 
 
 @dataclass
@@ -139,6 +142,10 @@ class RenderPipeline:
     """
 
     passes: List[RenderPass] = field(default_factory=_default_passes)
+    # The editor's lux map (rendering.lux_map.LuxMapPass): not in ``passes``,
+    # so it is neither run in first person nor listed in the panel. Made in
+    # __post_init__ with the pipeline's shadow pass.
+    lux_pass: Optional[Any] = None
     last_reports: List[PassReport] = field(default_factory=list)
     debug_mode: int = 0  # index into rendering.gbuffer.MODES
     # Whether the last run gave an image (otherwise the preview is shown),
@@ -146,6 +153,15 @@ class RenderPipeline:
     last_image_is_pipeline: bool = False
     last_image_is_debug_view: bool = False
     _debug_view: Optional[Any] = field(default=None, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.lux_pass is None:
+            from .lux_map import LuxMapPass
+            from .shadow_pass import ShadowMapPass
+
+            shadows = next((p for p in self.passes if isinstance(p, ShadowMapPass)), None)
+            if shadows is not None:
+                self.lux_pass = LuxMapPass(shadows)
 
     def run(self, frame: Frame) -> Optional[Any]:
         """Run every pass; returns the final image (a ``moderngl.Texture``),

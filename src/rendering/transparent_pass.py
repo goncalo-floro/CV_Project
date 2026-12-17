@@ -163,7 +163,7 @@ class TransparentPass(RenderPass):
             compile), or None. While set, the pass hands ``previous`` on.
     """
 
-    name = "Transparências (forward)"
+    name = "Blending (forward)"
     implemented = True
 
     def __init__(

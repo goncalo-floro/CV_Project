@@ -9,8 +9,9 @@ The geometry is the shadow pass's :class:`rendering.gpu_scene.GpuScene`
 (``ShadowMapPass.scene_for``), so what is lit is exactly what casts the
 shadows. What is drawn:
 
-* every room object with a ``material`` (walls, floor, ceiling); window
-  glass has none and is left out (translucency cannot go into a G-buffer);
+* every room object with an opaque ``material`` (walls, floor, ceiling);
+  window glass (a BLEND material) is left out: translucency cannot go into
+  a G-buffer, so it is for a forward pass;
 * the furniture: its full-detail glTF meshes with their PBR materials and
   textures (``GpuScene.detailed_parts``); glass parts are left out. If a
   model's file cannot be read, its simplified catalogue mesh (flat colours)
@@ -26,6 +27,7 @@ from .gbuffer import GBuffer, load_shader
 from .gpu_scene import GpuMesh, GpuScene, column_major
 from .material import Material
 from .pipeline import RenderPass
+from .shading_glsl import GLSL_SRGB
 from .shadow_pass import ShadowMapPass
 from .textures import TextureCache
 
@@ -64,6 +66,9 @@ class GBufferPass(RenderPass):
         self.textures: Optional[TextureCache] = None
         self.gbuffer: Optional[GBuffer] = None
         self.error: Optional[str] = None
+        # Camera of the last fill (projection @ view, maths layout), so later
+        # passes that draw geometry over the image use exactly the same one.
+        self.view_proj: Optional[np.ndarray] = None
         self._vaos: Dict[Tuple[int, int], moderngl.VertexArray] = {}
         self._scene: Optional[GpuScene] = None  # the scene the VAOs belong to
 
@@ -100,12 +105,12 @@ class GBufferPass(RenderPass):
         ctx.cull_face = "back"
         gbuffer.clear()
 
-        self.program["u_view_proj"].write(
-            column_major(projection @ frame.camera.view_matrix())
-        )
+        self.view_proj = projection @ frame.camera.view_matrix()
+        self.program["u_view_proj"].write(column_major(self.view_proj))
         # Room: closed solids, so the faces turned away can be skipped.
         for obj in scene.room_objects:
-            if obj.material is not None:
+            # Translucent ones (window glass) cannot go into a G-buffer.
+            if obj.material is not None and not obj.material.is_blend:
                 self._draw(
                     obj.model, obj.mesh, obj.mesh.shadow_indices, obj.material,
                     cull=obj.mesh.closed,
@@ -147,7 +152,11 @@ class GBufferPass(RenderPass):
         self.ctx = ctx
         self.program = ctx.program(
             vertex_shader=load_shader("gbuffer.vert"),
-            fragment_shader=load_shader("gbuffer.frag"),
+            # GLSL has no #include: the shared pieces are pasted in front.
+            fragment_shader="#version 330 core\n"
+            + GLSL_SRGB
+            + load_shader("material.glsl")
+            + load_shader("gbuffer.frag"),
         )
         self.textures = TextureCache(ctx)
         self.gbuffer = GBuffer(ctx)
@@ -182,16 +191,7 @@ class GBufferPass(RenderPass):
         key = (id(mesh), id(indices))
         vao = self._vaos.get(key)
         if vao is None:
-            content = [
-                (mesh.positions, "3f", "in_position"),
-                (mesh.normals, "3f", "in_normal"),
-                (mesh.colors, "3f", "in_color"),
-            ]
-            if mesh.uvs is not None:
-                content.append((mesh.uvs, "2f", "in_uv"))
-            vao = self.ctx.vertex_array(
-                self.program, content, index_buffer=indices, index_element_size=4
-            )
+            vao = mesh_vertex_array(self.ctx, self.program, mesh, indices)
             self._vaos[key] = vao
         return vao
 
@@ -199,6 +199,25 @@ class GBufferPass(RenderPass):
         for vao in self._vaos.values():
             vao.release()
         self._vaos.clear()
+
+
+def mesh_vertex_array(
+    ctx: moderngl.Context,
+    program: moderngl.Program,
+    mesh: GpuMesh,
+    indices: moderngl.Buffer,
+) -> moderngl.VertexArray:
+    """Vertex array of ``mesh`` (its ``indices`` triangles) for a program with
+    ``gbuffer.vert``'s inputs. Meshes without texture coordinates (the room)
+    leave ``in_uv`` unbound: the shader then reads (0, 0)."""
+    content = [
+        (mesh.positions, "3f", "in_position"),
+        (mesh.normals, "3f", "in_normal"),
+        (mesh.colors, "3f", "in_color"),
+    ]
+    if mesh.uvs is not None:
+        content.append((mesh.uvs, "2f", "in_uv"))
+    return ctx.vertex_array(program, content, index_buffer=indices, index_element_size=4)
 
 
 def _near_far(projection: np.ndarray) -> Tuple[float, float]:

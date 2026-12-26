@@ -105,6 +105,7 @@ class _LightDrag:
         candidate: The light as it would be dropped here (its mount comes
             from what is under the mouse); the original light itself until
             the mouse moves.
+        turned: How much it was turned (Q / E) during the drag.
     """
 
     preset: LightPreset
@@ -115,6 +116,7 @@ class _LightDrag:
     visible: bool = False
     valid: bool = False
     candidate: Optional[PlacedLight] = None
+    turned: float = 0.0  # Q / E while dragging, radians
 
 
 @dataclass
@@ -305,10 +307,15 @@ class FurnitureEditor:
         even when some angles in between are blocked. Returns whether
         something rotated.
         """
-        if self._player_drag is not None or self._light_drag is not None:
-            return False  # the person is turned in first person; lights do not turn
+        if self._player_drag is not None:
+            return False  # the person is turned in first person
+        if self._light_drag is not None:
+            self._light_drag.turned += steps * ROTATION_STEP
+            self._update_validity()
+            return True
         if isinstance(self.selected, PlacedLight):
-            return False
+            # The lamp turns around its light, inside its foot: always fits.
+            return self.selected.turn(steps * ROTATION_STEP)
         if self._drag is not None:
             self._drag.rotation = (self._drag.rotation + steps * ROTATION_STEP) % tau
             self._update_validity()
@@ -404,7 +411,9 @@ class FurnitureEditor:
                     LightView(drag.candidate, marker_color(drag.candidate.kelvin), VALID_COLOR)
                 )
             else:
-                views.append(LightView(drag.candidate, INVALID_COLOR, INVALID_COLOR))
+                views.append(
+                    LightView(drag.candidate, INVALID_COLOR, INVALID_COLOR, INVALID_COLOR)
+                )
         return views
 
     def player_view(self) -> Optional[PlayerView]:
@@ -428,6 +437,8 @@ class FurnitureEditor:
                 drag.candidate = drop_light(
                     self.layout, drag.preset, drag.x, drag.y, like=drag.light
                 )
+                if drag.turned:
+                    drag.candidate.turn(drag.turned)
                 drag.valid = can_place_light(self.layout, drag.candidate, ignore=drag.light)
             return
         if self._player_drag is not None:

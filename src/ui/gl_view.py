@@ -54,6 +54,11 @@ from .room_view import (
     walls_to_cut,
 )
 
+if __package__ and __package__.startswith("src."):
+    from ..scene.luminaire_models import LuminairePart, group_matrices, luminaire_parts
+else:
+    from scene.luminaire_models import LuminairePart, group_matrices, luminaire_parts
+
 if TYPE_CHECKING:
     from src.room_input.models import RoomPlan
     from src.rendering.lux_map import LuxMapPass
@@ -273,6 +278,23 @@ class _ModelMeshes:
         self.glass.release()
 
 
+class _LuminaireMesh:
+    """The GPU version of one part of a luminaire's model. The parts that
+    glow have no normal, so the solid program does not shade them."""
+
+    def __init__(self, renderer: "GLRenderer", part: LuminairePart) -> None:
+        self.group = part.group
+        self.glow = part.glow
+        ids = part.mesh.faces.reshape(-1)
+        factor = getattr(part.mesh.material, "baseColorFactor", None)
+        linear = np.ones(3) if factor is None else np.asarray(factor[:3], dtype=np.float64) / 255.0
+        color = linear ** (1 / 2.2) * 255.0  # glTF factors are linear
+        data = _vertices(part.mesh.positions[ids], (0.0, 0.0, 0.0), color, 255)
+        if not part.glow:
+            data[:, 3:6] = part.mesh.normals[ids]
+        self.mesh = _Mesh(renderer.ctx, renderer.solid, data, _SOLID_FORMAT, moderngl.TRIANGLES)
+
+
 class GLRenderer:
     """Draws the window with ModernGL (see the module docstring).
 
@@ -306,6 +328,7 @@ class GLRenderer:
         self._overlay: Optional[moderngl.Texture] = None
         self._rooms: Dict[int, Tuple[RoomGeometry, _RoomMeshes]] = {}
         self._models: Dict[int, Tuple[FurnitureModel, _ModelMeshes]] = {}
+        self._luminaires: Dict[str, List[_LuminaireMesh]] = {}  # model file -> parts
         self._window_size = (1, 1)
 
     # --- Frame -------------------------------------------------------------
@@ -483,8 +506,9 @@ class GLRenderer:
     def _draw_lights(
         self, lights: Sequence[LightView], view_projection: np.ndarray
     ) -> List[np.ndarray]:
-        """Each light: a small unshaded diamond in its colour, a line down
-        to what it stands on, and for a spot the circle its cone's fully
+        """Each light: its 3D model (or, without one, a small unshaded
+        diamond in its colour), a line down to what it stands on unless
+        the model has a pole, and for a spot the circle its cone's fully
         lit core makes on that surface (inner angle: the outer one often
         reaches past the walls). Returns the selection boxes, drawn later
         on top."""
@@ -495,8 +519,11 @@ class GLRenderer:
             light = view.light
             x, y, z = light.position
             base = light.floor_point[2] + _LIFT
-            markers.append(_diamond((x, y, z), view.color))
-            lines.append(_line(np.array([(x, y, z), (x, y, base)]), view.color))
+            has_model = self._draw_luminaire(view, view_projection)
+            if not has_model:
+                markers.append(_diamond((x, y, z), view.color))
+            if not has_model or light.mount == "ceiling":
+                lines.append(_line(np.array([(x, y, z), (x, y, base)]), view.color))
             if light.kind == "spot" and z > base:
                 ring = _circle_points(x, y, (z - base) * tan(radians(light.inner_angle_deg)))
                 ring[:, 2] = base
@@ -514,6 +541,31 @@ class GLRenderer:
         mesh.release()
         self._draw_lines(lines, view_projection)
         return boxes
+
+    def _draw_luminaire(self, view: LightView, view_projection: np.ndarray) -> bool:
+        """Draw the light's 3D model; returns False if it has none."""
+        file = view.light.preset.model
+        parts = luminaire_parts(file)
+        if not parts:
+            return False
+        if file not in self._luminaires:
+            self._luminaires[file] = [_LuminaireMesh(self, part) for part in parts]
+        self.ctx.enable(moderngl.DEPTH_TEST)
+        self.ctx.disable(moderngl.BLEND | moderngl.CULL_FACE)
+        matrices = group_matrices(view.light)
+        for part in self._luminaires[file]:
+            model = matrices[part.group]
+            _set_matrix(self.solid["mvp"], view_projection @ model)
+            _set_matrix(self.solid["model"], model)
+            if view.tint is not None:
+                self.solid["tint"].value = (*_rgb(view.tint), 0.65)
+            elif part.glow:
+                self.solid["tint"].value = (*_rgb(view.color), 0.6)
+            else:
+                self.solid["tint"].value = (0.0, 0.0, 0.0, 0.0)
+            part.mesh.render()
+        self.solid["tint"].value = (0.0, 0.0, 0.0, 0.0)
+        return True
 
     def _draw_furniture(
         self,

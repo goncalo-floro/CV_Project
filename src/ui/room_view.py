@@ -492,12 +492,20 @@ class LightView:
         color: Colour of its marker.
         box_color: Colour of the box drawn around it on top (selection,
             or green / red while it is dragged), or ``None``.
+        tint: Colour mixed into its 3D model (red where it cannot stay).
     """
 
-    def __init__(self, light, color: _Color, box_color: Optional[_Color] = None) -> None:
+    def __init__(
+        self,
+        light,
+        color: _Color,
+        box_color: Optional[_Color] = None,
+        tint: Optional[_Color] = None,
+    ) -> None:
         self.light = light
         self.color = color
         self.box_color = box_color
+        self.tint = tint
 
 
 _PLAYER_SEGMENTS = 24  # straight pieces of the circle

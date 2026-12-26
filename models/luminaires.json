@@ -1,5 +1,5 @@
 {
-  "_comment": "Luminárias que aparecem na barra lateral. 'kind': 'spot' (cone para baixo) ou 'point' (todas as direções). 'mount': 'ceiling' (presa ao teto) ou 'floor' (um ponto a 'height_m' do chão; largada em cima de um móvel fica presa a ele, 'furniture_height_m' acima do tampo). Fluxo em lúmens, cor em Kelvin, ângulos dos spots em graus (meio-ângulo do cone).",
+  "_comment": "Luminárias que aparecem na barra lateral. 'kind': 'spot' (cone para baixo) ou 'point' (todas as direções). 'mount': 'ceiling' (presa ao teto) ou 'floor' (um ponto a 'height_m' do chão; largada em cima de um móvel fica presa a ele, 'furniture_height_m' acima do tampo). 'model': modelo 3D, relativo a esta pasta (ver src/scene/luminaire_models.py); 'radius_m': raio do modelo de uma luz de teto. Fluxo em lúmens, cor em Kelvin, ângulos dos spots em graus (meio-ângulo do cone).",
   "items": [
     {
       "id": "downlight",
@@ -9,7 +9,9 @@
       "flux_lm": 800,
       "kelvin": 3000,
       "inner_angle_deg": 25,
-      "outer_angle_deg": 40
+      "outer_angle_deg": 40,
+      "model": "luminaires/downlight.glb",
+      "radius_m": 0.06
     },
     {
       "id": "ceiling_light",
@@ -17,7 +19,9 @@
       "kind": "point",
       "mount": "ceiling",
       "flux_lm": 1200,
-      "kelvin": 3000
+      "kelvin": 3000,
+      "model": "luminaires/ceiling_light.glb",
+      "radius_m": 0.15
     },
     {
       "id": "floor_lamp",
@@ -26,7 +30,8 @@
       "mount": "floor",
       "flux_lm": 1500,
       "kelvin": 2700,
-      "height_m": 1.5
+      "height_m": 1.5,
+      "model": "luminaires/floor_lamp.glb"
     },
     {
       "id": "reading_spot",
@@ -37,7 +42,8 @@
       "kelvin": 3000,
       "inner_angle_deg": 30,
       "outer_angle_deg": 50,
-      "height_m": 1.4
+      "height_m": 1.4,
+      "model": "luminaires/reading_spot.glb"
     }
   ]
 }

@@ -504,6 +504,7 @@ def run() -> None:
                         layout.room_area.size,
                         context,
                         shadow_lights(editor.layout.lights, room),
+                        editor.layout.lights,
                     )
                 )
                 if not isinstance(image, moderngl.Texture):

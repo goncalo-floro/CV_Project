@@ -1,0 +1,11 @@
+Model Information:
+* title:	Free 3D PBR Low-Poly Furniture Asset Pack
+* source:	https://sketchfab.com/3d-models/free-3d-pbr-low-poly-furniture-asset-pack-6a8da3b22a574a408eebfe9be27a1bd2
+* author:	Ankit Akhauri (https://sketchfab.com/ankitdecore)
+
+Model License:
+* license type:	CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+* requirements:	Author must be credited. Commercial use is allowed.
+
+If you use this 3D model in your project be sure to copy paste this credit wherever you share it:
+This work is based on "Free 3D PBR Low-Poly Furniture Asset Pack" (https://sketchfab.com/3d-models/free-3d-pbr-low-poly-furniture-asset-pack-6a8da3b22a574a408eebfe9be27a1bd2) by Ankit Akhauri (https://sketchfab.com/ankitdecore) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)

@@ -44,6 +44,12 @@ class OrbitCamera:
     """
 
     def __init__(self) -> None:
+        # Matrices of the last :meth:`project_points` call (view, projection
+        # and the screen area), reused to project the furniture with the
+        # same fit and to turn mouse positions back into floor points.
+        self._last_view: Optional[np.ndarray] = None
+        self._last_projection: Optional[np.ndarray] = None
+        self._last_area: Optional[pygame.Rect] = None
         self.reset()
 
     def reset(self) -> None:
@@ -161,6 +167,7 @@ class OrbitCamera:
         Returns an empty list when nothing can be drawn (area too small,
         no points, or the points collapse to a line).
         """
+        self._last_projection = None  # stays None if nothing can be drawn
         if area.width <= 2 * _MARGIN or area.height <= 2 * _MARGIN or not points:
             return []
         count = len(points) if fit_count is None else fit_count
@@ -178,7 +185,11 @@ class OrbitCamera:
         projection = self.projection_matrix(camera_space[:count], area)
         if projection is None:
             return []
-        clip = camera_space @ np.array(projection, dtype=np.float64).T
+        projection_array = np.array(projection, dtype=np.float64)
+        self._last_view = view
+        self._last_projection = projection_array
+        self._last_area = pygame.Rect(area)
+        clip = camera_space @ projection_array.T
         # (Orthographic projection keeps w = 1, so no perspective divide.)
 
         # Normalised device coordinates (-1..1) -> pixels; screen y grows down.
@@ -192,3 +203,71 @@ class OrbitCamera:
                 depth.tolist(),
             )
         )
+
+    def fit(self, points: Sequence[Point3D], target: Point3D, area: pygame.Rect) -> bool:
+        """Fit ``points`` in ``area`` (see :meth:`project_points`) and keep
+        the matrices for drawing and picking; ``False`` if nothing fits."""
+        return bool(self.project_points(points, target, area))
+
+    def gl_matrices(
+        self, depth_range: float = 1000.0
+    ) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+        """``(view, projection)`` of the last fit, for the GPU.
+
+        The same matrices as the picking uses, except that the projection
+        keeps every depth within ``depth_range`` metres of the target
+        (camera-space z from ``-depth_range`` to ``+depth_range``) instead
+        of -1..1, so the depth buffer does not clip the room. Only the
+        third row changes, so x and y (what is picked) are identical.
+        Returns ``None`` before the first successful fit.
+        """
+        if self._last_projection is None:
+            return None
+        projection = self._last_projection.copy()
+        # ortho(near = -d, far = d): z_ndc = -z / d.
+        projection[2, :] = (0.0, 0.0, -1.0 / depth_range, 0.0)
+        return self._last_view, projection
+
+    def project_array(
+        self, points: np.ndarray
+    ) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+        """Project ``(N, 3)`` world points with the last :meth:`project_points` fit.
+
+        Faster than :meth:`project_points` for many points (no Python
+        lists). Returns ``(screen_xy, depth)``: an ``(N, 2)`` array of pixel
+        coordinates and an ``(N,)`` array of depths, or ``None`` if nothing
+        has been projected yet.
+        """
+        if self._last_projection is None:
+            return None
+        area = self._last_area
+        homogeneous = np.hstack((points, np.ones((len(points), 1))))
+        camera_space = homogeneous @ self._last_view.T
+        clip = camera_space @ self._last_projection.T
+        screen = np.empty((len(points), 2))
+        screen[:, 0] = area.centerx + clip[:, 0] * area.width / 2
+        screen[:, 1] = area.centery - clip[:, 1] * area.height / 2
+        return screen, -camera_space[:, 2]
+
+    def screen_to_floor(self, pos: Tuple[int, int]) -> Optional[Tuple[float, float]]:
+        """World point ``(x, y)`` on the floor (z = 0) under a screen pixel.
+
+        The pixel is turned back into normalised device coordinates and
+        un-projected at two depths; the line through those two world
+        points is the "mouse ray", which is intersected with the floor.
+        Returns ``None`` if nothing has been projected yet.
+        """
+        if self._last_projection is None:
+            return None
+        area = self._last_area
+        ndc_x = (pos[0] - area.centerx) / (area.width / 2)
+        ndc_y = (area.centery - pos[1]) / (area.height / 2)
+        inverse = np.linalg.inv(self._last_projection @ self._last_view)
+        near = inverse @ (ndc_x, ndc_y, -1.0, 1.0)
+        far = inverse @ (ndc_x, ndc_y, 1.0, 1.0)
+        direction = far[:3] - near[:3]
+        if abs(direction[2]) < 1e-12:
+            return None  # the ray is parallel to the floor
+        t = -near[2] / direction[2]
+        point = near[:3] + t * direction
+        return float(point[0]), float(point[1])

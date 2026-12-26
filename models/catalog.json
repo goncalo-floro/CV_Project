@@ -1,0 +1,35 @@
+{
+  "_comment": "Objetos que aparecem na barra lateral. 'file' é relativo a esta pasta; 'node' escolhe um nó do glTF (e os filhos) quando o ficheiro tem vários objetos; sem 'node' usa-se a cena inteira. Os modelos têm de estar em metros. Ao acrescentar um pack, registar também em CREDITS.md.",
+  "items": [
+    {
+      "id": "chair",
+      "name": "Cadeira",
+      "file": "low_poly_furniture_pack/scene.gltf",
+      "node": "Chair"
+    },
+    {
+      "id": "dining_table",
+      "name": "Mesa de jantar",
+      "file": "low_poly_furniture_pack/scene.gltf",
+      "node": "Dinning_Table"
+    },
+    {
+      "id": "wooden_round_table",
+      "name": "Mesa redonda (madeira)",
+      "file": "low_poly_furniture_pack/scene.gltf",
+      "node": "Wooden_RoundTable"
+    },
+    {
+      "id": "concrete_round_table",
+      "name": "Mesa redonda (betão)",
+      "file": "low_poly_furniture_pack/scene.gltf",
+      "node": "Concrete_RoundTable"
+    },
+    {
+      "id": "glass_round_table",
+      "name": "Mesa redonda (vidro)",
+      "file": "low_poly_furniture_pack/scene.gltf",
+      "node": "Glass_RoundTable"
+    }
+  ]
+}

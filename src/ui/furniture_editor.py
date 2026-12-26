@@ -64,6 +64,8 @@ if TYPE_CHECKING:
 
 
 ROTATION_STEP = radians(15)  # Q / E
+CLICK_SLOP = 4  # pixels the mouse may move in a click on a light
+LIGHT_OFF_COLOR = (92, 98, 108)  # marker of a light that is switched off
 
 SELECTED_COLOR = (238, 190, 92)  # yellow, same as the floor outline
 PLAYER_COLOR = (250, 210, 60)  # the person's circle
@@ -106,6 +108,9 @@ class _LightDrag:
             from what is under the mouse); the original light itself until
             the mouse moves.
         turned: How much it was turned (Q / E) during the drag.
+        pressed: Where an existing light was clicked, until the mouse moves
+            away from there (then it is a drag, not a click).
+        switches: The light was already selected: a click toggles it.
     """
 
     preset: LightPreset
@@ -117,6 +122,8 @@ class _LightDrag:
     valid: bool = False
     candidate: Optional[PlacedLight] = None
     turned: float = 0.0  # Q / E while dragging, radians
+    pressed: Optional[Tuple[int, int]] = None
+    switches: bool = False
 
 
 @dataclass
@@ -193,12 +200,14 @@ class FurnitureEditor:
         # Lights before furniture: they are small and drawn on top.
         light = self.light_at(pos, camera)
         if light is not None:
+            was_selected = light is self.selected
             self.selected = light
             x, y, _ = light.position
             floor = camera.screen_to_floor(pos)
             offset = (x - floor[0], y - floor[1]) if floor else (0.0, 0.0)
             self._light_drag = _LightDrag(
-                light.preset, light, x, y, offset, True, True, light
+                light.preset, light, x, y, offset, True, True, light,
+                pressed=pos, switches=was_selected,
             )
             return True
         item = self.item_at(pos, camera)
@@ -219,6 +228,11 @@ class FurnitureEditor:
         drag = self._drag or self._player_drag or self._light_drag
         if drag is None:
             return
+        if isinstance(drag, _LightDrag) and drag.pressed is not None:
+            dx, dy = pos[0] - drag.pressed[0], pos[1] - drag.pressed[1]
+            if max(abs(dx), abs(dy)) <= CLICK_SLOP:
+                return  # still a click
+            drag.pressed = None
         floor = camera.screen_to_floor(pos) if room_area.collidepoint(pos) else None
         drag.visible = floor is not None
         if floor is not None:
@@ -267,6 +281,8 @@ class FurnitureEditor:
         else:
             if drag.candidate is not drag.light:
                 drag.light.take_place(drag.candidate)
+            elif drag.switches and drag.pressed is not None:
+                drag.light.toggle()  # a click on the selected light
             self.selected = drag.light
 
     def light_at(
@@ -342,6 +358,13 @@ class FurnitureEditor:
         self.selected = None
         return True
 
+    def toggle_selected(self) -> bool:
+        """The selected light's switch; returns whether there was one."""
+        if not isinstance(self.selected, PlacedLight) or self.dragging:
+            return False
+        self.selected.toggle()
+        return True
+
     def adjust_selected(self, what: str, steps: int) -> bool:
         """+/- buttons: change the selected light's flux, colour or height
         (``luminaires.FLUX`` / ``KELVIN`` / ``HEIGHT``)."""
@@ -380,7 +403,7 @@ class FurnitureEditor:
         light = self.selected
         if not isinstance(light, PlacedLight) or self.layout is None:
             return None
-        if has_shadow(self.layout.lights, light):
+        if not light.on or has_shadow(self.layout.lights, light):
             return None
         return "Sem sombra: limite de luzes deste tipo"
 
@@ -404,11 +427,11 @@ class FurnitureEditor:
             if ghost_host is not None and light.host is piece_drag.item:
                 shown = replace(light, host=ghost_host)
             box = SELECTED_COLOR if light is self.selected else None
-            views.append(LightView(shown, marker_color(light.kelvin), box))
+            views.append(LightView(shown, light_marker_color(light), box))
         if moving and drag.visible and drag.candidate is not None:
             if drag.valid:
                 views.append(
-                    LightView(drag.candidate, marker_color(drag.candidate.kelvin), VALID_COLOR)
+                    LightView(drag.candidate, light_marker_color(drag.candidate), VALID_COLOR)
                 )
             else:
                 views.append(
@@ -462,3 +485,8 @@ class FurnitureEditor:
 def marker_color(kelvin: float) -> Tuple[int, int, int]:
     """Colour of a light's marker: its colour temperature, as 0-255 sRGB."""
     return tuple(int(round(255 * c ** (1 / 2.2))) for c in light_color(kelvin))
+
+
+def light_marker_color(light: PlacedLight) -> Tuple[int, int, int]:
+    """Colour of ``light``'s marker: its own, or grey when it is off."""
+    return marker_color(light.kelvin) if light.on else LIGHT_OFF_COLOR

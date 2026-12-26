@@ -56,17 +56,17 @@ def shadow_light(light: Any, range_m: float = LIGHT_RANGE_M) -> Union[SpotLight,
 def shadow_lights(
     lights: Sequence[Any], room: Optional[Any] = None
 ) -> List[Union[SpotLight, PointLight]]:
-    """Every placed light, in the same order (so ``maps[i]`` is light ``i``)."""
+    """The placed lights that are switched on, in the same order."""
     range_m = light_range(room)
-    return [shadow_light(light, range_m) for light in lights]
+    return [shadow_light(light, range_m) for light in lights if light.on]
 
 
 def has_shadow(lights: Sequence[Any], light: Any) -> bool:
     """Whether ``light`` gets a shadow map: ``ShadowSystem`` gives one to the
     first ``MAX_SPOT_SHADOWS`` spots and the first ``MAX_POINT_SHADOWS``
     point lights, in the order of ``lights``; the others light the room
-    without shadows."""
-    same_kind = [other for other in lights if other.kind == light.kind]
+    without shadows. Lights that are off do not count."""
+    same_kind = [other for other in lights if other.on and other.kind == light.kind]
     if light not in same_kind:
         return False
     limit = MAX_SPOT_SHADOWS if light.kind == "spot" else MAX_POINT_SHADOWS

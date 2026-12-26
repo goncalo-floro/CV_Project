@@ -137,7 +137,8 @@ class LuminairePass(RenderPass):
             if not parts:
                 continue
             matrices = {name: column_major(m) for name, m in group_matrices(light).items()}
-            color = glow_color(light.kelvin)
+            # Switched off: the bulb and shade are ordinary surfaces.
+            color = glow_color(light.kelvin) if light.on else (0.0, 0.0, 0.0)
             for part in parts:
                 program["u_model"].write(matrices[part.group])
                 program["u_glow"].value = tuple(c * part.glow * GLOW_BOOST for c in color)

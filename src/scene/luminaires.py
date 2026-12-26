@@ -149,6 +149,7 @@ class PlacedLight:
     # Turn of the lamp around the light, chosen by the user (radians, in the
     # host's frame when there is one); None = automatic (see model_rotation).
     rotation: Optional[float] = None
+    on: bool = True  # the light switch
 
     # --- Construction ------------------------------------------------------
 
@@ -290,6 +291,10 @@ class PlacedLight:
         return new != old
 
 
+    def toggle(self) -> None:
+        """The light switch: on <-> off (flux and colour are kept)."""
+        self.on = not self.on
+
     def take_place(self, other: "PlacedLight") -> None:
         """Move to where ``other`` is (mount, position, height, host),
         keeping this light's flux and colour. Used to drop a moved light."""
@@ -333,7 +338,7 @@ def drop_light(
         else:
             light = PlacedLight.on_floor(preset, x, y)
     if like is not None:
-        light.flux_lm, light.kelvin = like.flux_lm, like.kelvin
+        light.flux_lm, light.kelvin, light.on = like.flux_lm, like.kelvin, like.on
         if like.mount == light.mount and like.mount != CEILING:
             light.height_m = like.height_m
             light.rotation = like.rotation

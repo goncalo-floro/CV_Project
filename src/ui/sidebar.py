@@ -10,8 +10,10 @@ dragged into the room the same way to place a light.
 
 Bottom part (only while something is selected): for a piece, its name,
 its rotation in degrees and the button to delete it; for a light, its
-name, how it is mounted, and +/- buttons for its flux (lm), colour
-temperature (K) and height, then the delete button.
+name, how it is mounted, its on / off switch, and +/- buttons for its flux (lm), colour
+temperature (K) and height, then the delete button. At the very bottom, when
+the room has lights, a button switches them all (also in first person, see
+``pipeline_panel``).
 """
 
 from __future__ import annotations
@@ -60,6 +62,8 @@ DELETE_COLOR = (150, 57, 62)
 DELETE_HOVER_COLOR = (185, 71, 77)
 SELECTED_COLOR = (238, 190, 92)
 SCROLLBAR_COLOR = (82, 94, 114)
+ON_COLOR = (90, 200, 120)
+OFF_COLOR = (82, 94, 114)
 
 CARD_HEIGHT = 56
 CARD_GAP = 6
@@ -70,6 +74,8 @@ _SCROLLBAR_WIDTH = 4
 _SELECTION_HEIGHT = 74  # height of the bottom part when a piece is selected
 _HEADER_HEIGHT = 26  # the "Luminárias" title inside the list
 _ADJUST_ROW = 26  # one "Fluxo  800 lm  [-] [+]" row of a selected light
+_SWITCH_SIZE = (30, 16)
+ALL_LIGHTS_HEIGHT = 46  # the "Desligar todas as luzes" button and its gap
 _NOTE_HEIGHT = 16  # the warning line under a selected light's name
 NOTE_COLOR = (238, 190, 92)
 _MOUNT_NAMES = {"ceiling": "teto", "floor": "chão", "furniture": "em móvel"}
@@ -97,6 +103,8 @@ class Sidebar:
         self._cards: List[Tuple[pygame.Rect, Union[FurnitureModel, LightPreset]]] = []
         self._delete_rect: Optional[pygame.Rect] = None
         self._adjust_rects: List[Tuple[pygame.Rect, Tuple[str, int]]] = []
+        self._switch_rect: Optional[pygame.Rect] = None
+        self._all_lights_rect: Optional[pygame.Rect] = None
         self._list_rect = pygame.Rect(0, 0, 0, 0)
 
     # --- Hit testing (uses the rectangles of the last draw) ---------------
@@ -116,6 +124,14 @@ class Sidebar:
         return next(
             (action for rect, action in self._adjust_rects if rect.collidepoint(pos)), None
         )
+
+    def switch_at(self, pos: Tuple[int, int]) -> bool:
+        """Whether ``pos`` is on the selected light's on / off row."""
+        return self._switch_rect is not None and self._switch_rect.collidepoint(pos)
+
+    def all_lights_button_at(self, pos: Tuple[int, int]) -> bool:
+        """Whether ``pos`` is on the button that switches every light."""
+        return self._all_lights_rect is not None and self._all_lights_rect.collidepoint(pos)
 
     def _card_at(self, pos: Tuple[int, int]):
         if not self._list_rect.collidepoint(pos):
@@ -141,8 +157,10 @@ class Sidebar:
         rect: pygame.Rect,
         selected: Optional[Union[PlacedFurniture, PlacedLight]],
         note: Optional[str] = None,
+        lights: Sequence[PlacedLight] = (),
     ) -> None:
-        """``note``: a warning shown under a selected light's name."""
+        """``note``: a warning shown under a selected light's name;
+        ``lights``: the room's lights, for the button that switches them all."""
         pygame.draw.rect(screen, SIDEBAR_COLOR, rect, border_radius=12)
         screen.blit(
             self.title_font.render("Mobiliário", True, TEXT_COLOR),
@@ -152,6 +170,10 @@ class Sidebar:
         bottom = rect.bottom - _PADDING
         self._delete_rect = None
         self._adjust_rects = []
+        self._switch_rect = None
+        self._all_lights_rect = draw_all_lights_button(screen, rect, self.body_font, lights)
+        if self._all_lights_rect is not None:
+            bottom -= ALL_LIGHTS_HEIGHT
         if selected is not None:
             height = _selection_height(selected) + (_NOTE_HEIGHT if note else 0)
             bottom -= height
@@ -301,6 +323,14 @@ class Sidebar:
                 (left, top - 2),
             )
             top += _NOTE_HEIGHT
+        # The switch, right above the lumens; the whole row can be clicked.
+        row = pygame.Rect(left, top, width, 22)
+        self._switch_rect = row
+        screen.blit(self.small_font.render("Luz", True, SUBTITLE_COLOR), (left, top + 6))
+        state = self.body_font.render("Ligada" if light.on else "Desligada", True, TEXT_COLOR)
+        screen.blit(state, (left + width - 60 - state.get_width(), top + 4))
+        draw_switch(screen, row.right, row.centery, light.on)
+        top += _ADJUST_ROW
         for label, value, what in _light_rows(light):
             screen.blit(self.small_font.render(label, True, SUBTITLE_COLOR), (left, top + 6))
             minus = pygame.Rect(left + width - 52, top, 24, 22)
@@ -351,6 +381,38 @@ def _fit(font: pygame.font.Font, text: str, width: int) -> str:
     return text + "..."
 
 
+def draw_switch(screen: pygame.Surface, right: int, centre_y: int, on: bool) -> None:
+    """Small on / off switch ending at ``right`` (knob right = on)."""
+    width, height = _SWITCH_SIZE
+    track = pygame.Rect(right - width, centre_y - height // 2, width, height)
+    pygame.draw.rect(screen, ON_COLOR if on else OFF_COLOR, track, border_radius=height // 2)
+    radius = height // 2 - 2
+    knob_x = track.right - radius - 3 if on else track.left + radius + 3
+    pygame.draw.circle(screen, TEXT_COLOR, (knob_x, track.centery), radius)
+
+
+def draw_all_lights_button(
+    screen: pygame.Surface,
+    panel: pygame.Rect,
+    font: pygame.font.Font,
+    lights: Sequence[PlacedLight],
+) -> Optional[pygame.Rect]:
+    """The button at the bottom of ``panel`` that switches every light;
+    returns where it is (``None``: the room has no lights)."""
+    if not lights:
+        return None
+    rect = pygame.Rect(
+        panel.left + _PADDING, panel.bottom - _PADDING - 30, panel.width - 2 * _PADDING, 30
+    )
+    hovered = pygame.mouse.get_visible() and rect.collidepoint(pygame.mouse.get_pos())
+    pygame.draw.rect(screen, CARD_HOVER_COLOR if hovered else CARD_COLOR, rect, border_radius=6)
+    any_on = any(light.on for light in lights)
+    text = "Desligar todas as luzes" if any_on else "Ligar todas as luzes"
+    label = font.render(text, True, TEXT_COLOR)
+    screen.blit(label, label.get_rect(center=rect.center))
+    return rect
+
+
 def _light_rows(light: PlacedLight) -> List[Tuple[str, str, str]]:
     """(label, value, what to adjust) of each editable value of a light."""
     rows = [
@@ -365,7 +427,7 @@ def _light_rows(light: PlacedLight) -> List[Tuple[str, str, str]]:
 def _selection_height(selected) -> int:
     """Height of the bottom part for ``selected`` (a piece or a light)."""
     if isinstance(selected, PlacedLight):
-        return 34 + len(_light_rows(selected)) * _ADJUST_ROW + 38
+        return 34 + (1 + len(_light_rows(selected))) * _ADJUST_ROW + 38
     return _SELECTION_HEIGHT
 
 

@@ -49,6 +49,7 @@ by ``ui.gl_view``.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from struct import unpack
 from time import perf_counter
 from typing import TYPE_CHECKING, Any, Callable, List, Optional, Sequence, Tuple
 
@@ -70,9 +71,9 @@ class Frame:
     size: Tuple[int, int]  # output image size in pixels
     # The window's ModernGL context (``None`` when running without a window).
     context: Optional[moderngl.Context] = None
-    lights: Sequence[Any] = ()
-    # The same lights as placed (scene.luminaires.PlacedLight), to draw their
-    # 3D models.
+    lights: Sequence[Any] = ()  # only the ones that are on
+    # Every light as placed (scene.luminaires.PlacedLight), on or off, to
+    # draw their 3D models.
     luminaires: Sequence[Any] = ()
 
 
@@ -213,6 +214,24 @@ class RenderPipeline:
         from .gbuffer import MODES
 
         return MODES[self.debug_mode % len(MODES)]
+
+    def surface_at(self, x: float, y: float) -> Optional[Tuple[float, float, float]]:
+        """World point of the opaque surface the last image shows at ``x``,
+        ``y`` (0..1, from the top left); ``None`` if not known."""
+        from .gbuffer_pass import GBufferPass
+
+        found = next((p for p in self.passes if isinstance(p, GBufferPass)), None)
+        if found is None or not found.enabled or found.gbuffer is None:
+            return None
+        gbuffer = found.gbuffer
+        if gbuffer.framebuffer is None or not (0 <= x < 1 and 0 <= y < 1):
+            return None
+        width, height = gbuffer.size
+        pixel = (int(x * width), height - 1 - int(y * height), 1, 1)
+        # Attachment 2 = position (gbuffer.targets.ATTACHMENTS); w = geometry.
+        data = gbuffer.framebuffer.read(pixel, components=4, attachment=2, dtype="f4")
+        *point, hit = unpack("4f", data)
+        return tuple(point) if hit > 0.5 else None
 
     def toggle(self, index: int) -> None:
         """Switch pass number ``index`` (0-based) on or off."""

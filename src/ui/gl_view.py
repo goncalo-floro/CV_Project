@@ -560,7 +560,7 @@ class GLRenderer:
             if view.tint is not None:
                 self.solid["tint"].value = (*_rgb(view.tint), 0.65)
             elif part.glow:
-                self.solid["tint"].value = (*_rgb(view.color), 0.6)
+                self.solid["tint"].value = (*_rgb(view.color), 0.6 if view.light.on else 0.85)
             else:
                 self.solid["tint"].value = (0.0, 0.0, 0.0, 0.0)
             part.mesh.render()

@@ -180,6 +180,7 @@ O botão **Primeira pessoa** põe-nos nessa posição, à altura dos olhos
 | Olhar à volta | Mexer o rato (fica preso à janela) |
 | Soltar o rato | `Esc` (para usar os botões e o painel da pipeline) |
 | Prender o rato outra vez | Clicar na vista |
+| Ligar / desligar uma luz | Clicar nela (com o rato preso, a mira do centro) |
 | Mudar a vista do G-buffer | `G` (Albedo → Normal → Posição → Profundidade → Material) |
 
 O corpo é um círculo de 25 cm de raio: não atravessa paredes nem móveis e
@@ -218,6 +219,8 @@ de modelo, a luz aparece no editor como um losango.
 | Colocar | Arrastar um cartão para a sala. As de teto ficam a 2 cm do teto; as outras ficam no chão ou, largadas em cima de um móvel, **presas a ele** (acompanham-no e são apagadas com ele) |
 | Selecionar / mover / apagar | Como os móveis (clicar na luz, arrastar, `Delete`) |
 | Rodar | `Q` / `E`: o candeeiro roda à volta da luz, que não sai do sítio (as de teto são redondas e não rodam). Em cima de um móvel, o pé fica virado para o centro até ser rodado à mão |
+| Ligar / desligar | Interruptor "Luz" no painel da seleção (por cima do fluxo), ou clicar outra vez na luz já selecionada. Na primeira pessoa, apontar a mira do centro a uma luz e clicar |
+| Todas de uma vez | Botão "Desligar todas as luzes" / "Ligar todas as luzes" no fundo da barra lateral, no editor e na primeira pessoa |
 | Editar | No painel da seleção: fluxo (lm), cor (K) e altura, com `-` / `+` |
 
 Os spots mostram no chão o círculo da zona bem iluminada. Uma luz não pode ficar dentro
@@ -226,6 +229,10 @@ portas, móveis ou na pessoa. Na primeira pessoa, cada luminária tem o seu shad
 (até 4 spots e 2 pontuais com sombra; o painel avisa quando uma luz fica sem); a imagem
 iluminada vem com a fase PBR.
 Detalhes e fotometria: [docs/luminarias/README.md](docs/luminarias/README.md).
+
+Uma luz desligada não conta para a imagem, para as sombras (nem para o limite delas) nem
+para o mapa de lux, mas guarda o fluxo e a cor. Com todas desligadas, a primeira pessoa
+mostra a sala quase às escuras (10 lx, só na imagem), para se encontrarem as luzes.
 
 ## Mapa de lux
 

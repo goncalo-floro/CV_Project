@@ -21,6 +21,10 @@ from .shadows import MAX_POINT_SHADOWS, MAX_SPOT_SHADOWS, PointLight, SpotLight
 DOWN = glm.vec3(0.0, 0.0, -1.0)  # where every spot points, for now
 LIGHT_RANGE_M = 12.0  # without a room
 RANGE_MARGIN_M = 0.5
+# A ceiling light shines from the middle of its diffuser, 6 cm below the
+# ceiling, not from where it is fixed: from there it also reaches the ceiling
+# (and the ceiling stays beyond the shadow cameras' near plane).
+DOME_DROP_M = 0.04
 
 
 def light_range(room: Optional[Any]) -> float:
@@ -44,12 +48,15 @@ def shadow_light(light: Any, range_m: float = LIGHT_RANGE_M) -> Union[SpotLight,
             kelvin=light.kelvin,
             range_m=range_m,
         )
+    dome = light.mount == "ceiling"
+    if dome:
+        position.z -= DOME_DROP_M
     return PointLight(
         position=position,
         flux_lm=light.flux_lm,
         kelvin=light.kelvin,
         range_m=range_m,
-        downward=light.mount == "ceiling",
+        dome=dome,
     )
 
 

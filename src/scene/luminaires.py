@@ -1,7 +1,8 @@
 """Luminaires: lights the user places in the room, separate from furniture.
 
-A light is a point (no 3D model yet) with photometric data: luminous flux
-in lumens, colour temperature in Kelvin and, for spots, the cone angles.
+A light is a point with photometric data: luminous flux in lumens, colour
+temperature in Kelvin and, for spots, the cone angles. Its 3D model
+(``scene.luminaire_models``) is only looked at and never blocks light.
 It can be placed in three ways (its *mount*):
 
 * ``ceiling``: just under the ceiling, wherever the furniture is;
@@ -31,7 +32,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from math import cos, log, sin
+from math import atan2, cos, log, sin
 from pathlib import Path
 from typing import TYPE_CHECKING, List, Optional, Tuple
 
@@ -46,6 +47,7 @@ from .furniture import (
     _point_segment_distance,
     point_in_polygon,
 )
+from .luminaire_models import head_bounds
 
 if TYPE_CHECKING:
     from .furniture import FurnitureLayout
@@ -89,6 +91,9 @@ class LightPreset:
             core, edge of the light).
         height_m: Height above the floor of a floor light.
         furniture_height_m: Height above a host's top when attached.
+        model: 3D model file, relative to ``models/`` (None = no model).
+        radius_m: Radius of a ceiling light's model, kept clear of walls
+            and of other ceiling lights.
     """
 
     id: str
@@ -101,6 +106,8 @@ class LightPreset:
     outer_angle_deg: float = 40.0
     height_m: float = 1.5
     furniture_height_m: float = DEFAULT_FURNITURE_HEIGHT
+    model: Optional[str] = None
+    radius_m: float = MARKER_HALF
 
     def __post_init__(self) -> None:
         if self.kind not in (SPOT, POINT):
@@ -139,6 +146,10 @@ class PlacedLight:
     flux_lm: float
     kelvin: float
     host: Optional["PlacedFurniture"] = field(default=None, repr=False)
+    # Turn of the lamp around the light, chosen by the user (radians, in the
+    # host's frame when there is one); None = automatic (see model_rotation).
+    rotation: Optional[float] = None
+    on: bool = True  # the light switch
 
     # --- Construction ------------------------------------------------------
 
@@ -205,6 +216,31 @@ class PlacedLight:
         )
 
     @property
+    def can_turn(self) -> bool:
+        """Ceiling lights are round: turning them changes nothing."""
+        return self.mount != CEILING
+
+    @property
+    def model_rotation(self) -> float:
+        """World angle of the 3D model. Its stand is on the -X side, so by
+        default a lamp on furniture stands towards the host's centre and
+        its light can reach the very edge. The light itself does not move."""
+        if self.host is None:
+            return self.rotation or 0.0
+        local = self.rotation
+        if local is None:
+            local = atan2(self.y, self.x)
+        return self.host.rotation + local
+
+    def turn(self, angle: float) -> bool:
+        """Turn the lamp around its light; returns whether it can turn."""
+        if not self.can_turn:
+            return False
+        host_rotation = self.host.rotation if self.host is not None else 0.0
+        self.rotation = self.model_rotation - host_rotation + angle
+        return True
+
+    @property
     def floor_point(self) -> Tuple[float, float, float]:
         """What the light stands on: the floor under it, or the host's top."""
         x, y, _ = self.position
@@ -221,11 +257,16 @@ class PlacedLight:
     def box_corners(self) -> List[Tuple[float, float, float]]:
         """A small box around the light (bottom 4 corners, then top 4), the
         same shape ``PlacedFurniture.box_corners`` gives, so the editor
-        picks and highlights lights like furniture."""
-        x, y, z = self.position
-        h = MARKER_HALF
-        ring = [(x - h, y - h), (x + h, y - h), (x + h, y + h), (x - h, y + h)]
-        return [(px, py, z - h) for px, py in ring] + [(px, py, z + h) for px, py in ring]
+        picks and highlights lights like furniture. It grows to hold the
+        lamp shade of the light's 3D model."""
+        low = np.subtract(self.position, MARKER_HALF)
+        high = np.add(self.position, MARKER_HALF)
+        bounds = head_bounds(self)
+        if bounds is not None:
+            low, high = np.minimum(low, bounds[0]), np.maximum(high, bounds[1])
+        (x0, y0, z0), (x1, y1, z1) = low.tolist(), high.tolist()
+        ring = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        return [(px, py, z0) for px, py in ring] + [(px, py, z1) for px, py in ring]
 
     # --- Editing -----------------------------------------------------------
 
@@ -250,11 +291,16 @@ class PlacedLight:
         return new != old
 
 
+    def toggle(self) -> None:
+        """The light switch: on <-> off (flux and colour are kept)."""
+        self.on = not self.on
+
     def take_place(self, other: "PlacedLight") -> None:
         """Move to where ``other`` is (mount, position, height, host),
         keeping this light's flux and colour. Used to drop a moved light."""
         self.mount, self.x, self.y = other.mount, other.x, other.y
         self.height_m, self.host = other.height_m, other.host
+        self.rotation = other.rotation
 
 
 # --- Placement ---------------------------------------------------------------
@@ -281,7 +327,7 @@ def drop_light(
     Ceiling presets hang from the ceiling whatever is below. The others
     are attached to the piece under the point, or stand on the floor.
     ``like``: a light being moved; its flux and colour are kept, and its
-    height too when the mount does not change.
+    height and turn too when the mount does not change.
     """
     if preset.mount == CEILING:
         light = PlacedLight.on_ceiling(preset, x, y, layout.room.wall_height)
@@ -292,9 +338,10 @@ def drop_light(
         else:
             light = PlacedLight.on_floor(preset, x, y)
     if like is not None:
-        light.flux_lm, light.kelvin = like.flux_lm, like.kelvin
+        light.flux_lm, light.kelvin, light.on = like.flux_lm, like.kelvin, like.on
         if like.mount == light.mount and like.mount != CEILING:
             light.height_m = like.height_m
+            light.rotation = like.rotation
     return light
 
 
@@ -315,12 +362,16 @@ def can_place_light(
     for other in others:
         if np.linalg.norm(np.subtract(other.position, (x, y, z))) < 2 * MARKER_HALF:
             return False
+        if light.mount == other.mount == CEILING and (
+            np.hypot(other.x - x, other.y - y) < light.preset.radius_m + other.preset.radius_m
+        ):
+            return False  # their models would overlap
 
     if light.mount == FURNITURE:
         host = light.host
         return host is not None and point_in_polygon(point, host.footprint())
 
-    clearance = FOOT_RADIUS if light.mount == FLOOR else MARKER_HALF
+    clearance = FOOT_RADIUS if light.mount == FLOOR else max(MARKER_HALF, light.preset.radius_m)
     outline = np.asarray(room.vertices, dtype=np.float64)
     if not point_in_polygon(point, outline):
         return False
@@ -391,6 +442,8 @@ def load_light_presets(path: Path = LUMINAIRES_PATH) -> Tuple[List[LightPreset],
                             "outer_angle_deg",
                             "height_m",
                             "furniture_height_m",
+                            "model",
+                            "radius_m",
                         )
                         if key in entry
                     },

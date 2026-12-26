@@ -249,32 +249,37 @@ def load_detailed_parts(model: FurnitureModel) -> List[DetailedPart]:
     except Exception as error:  # noqa: BLE001 - any loader error
         raise CatalogError("não foi possível ler {}: {}".format(model.source, error)) from error
 
-    parts = []
-    for matrix, mesh in _model_meshes(scene, model.node):
-        positions = trimesh.transform_points(mesh.vertices, matrix) - model.origin_offset
-        # Normals turn with the inverse transpose (right even with scaling),
-        # then are made unit length again.
-        linear = matrix[:3, :3]
-        normals = np.asarray(mesh.vertex_normals, dtype=np.float64) @ np.linalg.inv(linear)
-        lengths = np.linalg.norm(normals, axis=1, keepdims=True)
-        normals = normals / np.maximum(lengths, 1e-12)
-        faces = np.asarray(mesh.faces, dtype=np.int64)
-        if np.linalg.det(linear) < 0:
-            # A mirroring transform flips the winding: flip it back, so the
-            # front face is still the one the normals point out of.
-            faces = faces[:, ::-1]
-        uv = getattr(mesh.visual, "uv", None)
-        uvs = np.asarray(uv, dtype=np.float64) if uv is not None and len(uv) == len(positions) else None
-        parts.append(
-            DetailedPart(
-                positions=positions,
-                normals=normals,
-                uvs=uvs,
-                faces=faces,
-                material=getattr(mesh.visual, "material", None),
-            )
-        )
-    return parts
+    return [
+        detailed_part(matrix, mesh, model.origin_offset)
+        for matrix, mesh in _model_meshes(scene, model.node)
+    ]
+
+
+def detailed_part(
+    matrix: np.ndarray, mesh: trimesh.Trimesh, origin_offset: Any = 0.0
+) -> DetailedPart:
+    """``mesh`` moved by ``matrix``, then by minus ``origin_offset``."""
+    positions = trimesh.transform_points(mesh.vertices, matrix) - origin_offset
+    # Normals turn with the inverse transpose (right even with scaling),
+    # then are made unit length again.
+    linear = matrix[:3, :3]
+    normals = np.asarray(mesh.vertex_normals, dtype=np.float64) @ np.linalg.inv(linear)
+    lengths = np.linalg.norm(normals, axis=1, keepdims=True)
+    normals = normals / np.maximum(lengths, 1e-12)
+    faces = np.asarray(mesh.faces, dtype=np.int64)
+    if np.linalg.det(linear) < 0:
+        # A mirroring transform flips the winding: flip it back, so the
+        # front face is still the one the normals point out of.
+        faces = faces[:, ::-1]
+    uv = getattr(mesh.visual, "uv", None)
+    uvs = np.asarray(uv, dtype=np.float64) if uv is not None and len(uv) == len(positions) else None
+    return DetailedPart(
+        positions=positions,
+        normals=normals,
+        uvs=uvs,
+        faces=faces,
+        material=getattr(mesh.visual, "material", None),
+    )
 
 
 def _descendants(graph, node: str) -> set:

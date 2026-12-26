@@ -21,9 +21,20 @@ def point_intensity_cd(flux_lm: float) -> float:
     return flux_lm / (4 * pi)
 
 
-def downward_intensity_cd(flux_lm: float) -> float:
-    """Lambertian, I = I0 cos(a): I0 = flux / pi."""
-    return flux_lm / pi
+def dome_intensity_cd(flux_lm: float) -> float:
+    """Peak (straight down) intensity of a ceiling light with a bulging
+    diffuser, 0.14 m in radius and 0.06 m deep.
+
+    Half of its flux leaves like a flat panel's, ``cos(a) / pi``, and half
+    like a hemisphere's, ``(1 + cos(a)) / (4 pi)``, ``a`` being the angle from
+    straight down. Together they emit exactly ``flux_lm``, 1/8 of it upwards,
+    onto the ceiling. See ``dome_beam`` in the shader."""
+    return 0.75 * flux_lm / pi
+
+
+def dome_beam(cos_down: Any) -> Any:
+    """Intensity of a ceiling light relative to its peak (1 = straight down)."""
+    return (4.0 * np.maximum(cos_down, 0.0) + 1.0 + cos_down) / 6.0
 
 
 def spot_intensity_cd(flux_lm: float, inner_angle_deg: float, outer_angle_deg: float) -> float:
@@ -62,8 +73,8 @@ def luminous_intensity(light: Any) -> float:
     """Candela from lumens (peak, for a ceiling light)."""
     if is_spot(light):
         return spot_intensity_cd(light.flux_lm, light.inner_angle_deg, light.outer_angle_deg)
-    if getattr(light, "downward", False):
-        return downward_intensity_cd(light.flux_lm)
+    if getattr(light, "dome", False):
+        return dome_intensity_cd(light.flux_lm)
     return point_intensity_cd(light.flux_lm)
 
 
@@ -92,7 +103,7 @@ def light_params(light: Any) -> LightParams:
 GLSL_DIRECT_LIGHT = """
 uniform int u_light_count;
 uniform int u_is_point[MAX_LIGHTS];
-uniform int u_downward[MAX_LIGHTS];     // point on the ceiling: lower hemisphere only
+uniform int u_dome[MAX_LIGHTS];         // ceiling light: mostly downwards
 uniform int u_slot[MAX_LIGHTS];         // -1 = no shadow
 uniform vec3 u_pos[MAX_LIGHTS];
 uniform vec3 u_dir[MAX_LIGHTS];
@@ -100,6 +111,11 @@ uniform float u_cos_inner[MAX_LIGHTS];
 uniform float u_cos_outer[MAX_LIGHTS];
 uniform float u_intensity[MAX_LIGHTS];  // candela
 uniform vec3 u_light_rgb[MAX_LIGHTS];
+
+// Same as photometry.dome_beam: 1 straight down, 1/6 sideways, 0 straight up.
+float dome_beam(float cos_down) {
+    return (4.0 * max(cos_down, 0.0) + 1.0 + cos_down) / 6.0;
+}
 
 // E = I cos(a) / d^2 * beam * visibility (lux).
 float direct_illuminance(int i, vec3 P, vec3 N) {
@@ -111,8 +127,8 @@ float direct_illuminance(int i, vec3 P, vec3 N) {
         return 0.0;
     }
     if (u_is_point[i] == 1) {
-        if (u_downward[i] == 1) {
-            E *= max(L.z, 0.0);  // cos of the angle from straight down
+        if (u_dome[i] == 1) {
+            E *= dome_beam(L.z);  // L.z = cos of the angle from straight down
         }
         return E * point_visibility(u_slot[i], P, N);
     }
@@ -126,7 +142,7 @@ def set_light_uniforms(program: Any, lights: Sequence[Any], system: Optional[Any
     """Fill :data:`GLSL_DIRECT_LIGHT`'s uniforms (``system`` None: no shadows)."""
     rows = []
     for index, light in enumerate(lights):
-        downward = 0
+        dome = 0
         if is_spot(light):
             outer = cos(radians(light.outer_angle_deg))
             inner = cos(radians(min(light.inner_angle_deg, light.outer_angle_deg)))
@@ -138,10 +154,10 @@ def set_light_uniforms(program: Any, lights: Sequence[Any], system: Optional[Any
             is_point = 0
         else:
             outer, inner, direction = -1.0, -1.0, np.array((0.0, 0.0, -1.0))
-            downward = 1 if getattr(light, "downward", False) else 0
+            dome = 1 if getattr(light, "dome", False) else 0
             intensity = (
-                downward_intensity_cd(light.flux_lm)
-                if downward
+                dome_intensity_cd(light.flux_lm)
+                if dome
                 else point_intensity_cd(light.flux_lm)
             )
             is_point = 1
@@ -156,7 +172,7 @@ def set_light_uniforms(program: Any, lights: Sequence[Any], system: Optional[Any
                 outer,
                 intensity,
                 light_rgb(light.kelvin),
-                downward,
+                dome,
             )
         )
     _set(program, "u_light_count", len(rows))
@@ -164,7 +180,7 @@ def set_light_uniforms(program: Any, lights: Sequence[Any], system: Optional[Any
         return
     names = (
         "u_is_point", "u_slot", "u_pos", "u_dir",
-        "u_cos_inner", "u_cos_outer", "u_intensity", "u_light_rgb", "u_downward",
+        "u_cos_inner", "u_cos_outer", "u_intensity", "u_light_rgb", "u_dome",
     )
     for column, name in enumerate(names):
         uniform = program.get(name, None)

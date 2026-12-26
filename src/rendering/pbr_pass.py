@@ -15,7 +15,7 @@ any object with the same textures (image-sized):
               a = 1 for emissive (light markers; only the sandbox writes it)
     position  xyz = world position
 
-Without them (no G-buffer yet) or without lights, ``previous`` is handed on.
+Without them (no G-buffer yet) or without any luminaire, ``previous`` is handed on.
 Texture units: 0..3 G-buffer, 8..13 shadow maps.
 """
 
@@ -34,6 +34,7 @@ MAX_LIGHTS = 64  # same as the lux map
 EV100 = 6.0  # home interior
 EXPOSURE = 1.0 / (1.2 * 2.0**EV100)  # physical camera, ISO 100
 AMBIENT_LX = 6.0  # without a room (e.g. the sandbox)
+NIGHT_LX = 10.0  # every light switched off: just enough to find the lamps
 EXPOSURE_STEP = 2 ** 0.5  # half a stop per click
 TONE_MAPPINGS = ("ACES", "exponencial")
 PCF_RADIUS = 1
@@ -151,7 +152,9 @@ class PBRShadingPass(RenderPass):
     def run(self, frame: Any, previous: Any) -> Any:
         ctx = getattr(frame, "context", None)
         lights = list(getattr(frame, "lights", None) or ())[:MAX_LIGHTS]
-        if ctx is None or not lights or not is_gbuffer(previous):
+        # Lights that exist but are all off still give an image: a dark room.
+        all_off = not lights and bool(getattr(frame, "luminaires", None))
+        if ctx is None or not (lights or all_off) or not is_gbuffer(previous):
             return previous
         size = previous.normal.size
         self._prepare(ctx, size)
@@ -168,6 +171,8 @@ class PBRShadingPass(RenderPass):
         set_light_uniforms(program, lights, system if shadows_on else None)
         room = getattr(frame, "room", None)
         self.ambient_lx = ambient_lux(room, frame.lights) if room is not None else AMBIENT_LX
+        if all_off:
+            self.ambient_lx = NIGHT_LX
 
         _set(program, "u_eye", tuple(float(v) for v in frame.camera.eye))
         _set(program, "u_ambient_lx", float(self.ambient_lx))

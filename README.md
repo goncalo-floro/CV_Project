@@ -35,7 +35,8 @@ CV_Project/
 ├── files/          # Exemplos de entrada
 ├── models/         # Modelos 3D (glTF), uma pasta por pack/objeto
 │   ├── catalog.json      # Objetos que aparecem na barra lateral
-│   └── luminaires.json   # Luminárias da barra lateral (lm, K, teto / chão)
+│   ├── luminaires.json   # Luminárias da barra lateral (lm, K, teto / chão, modelo)
+│   └── luminaires/       # Modelos das luminárias (.blend + .glb)
 ├── src/
 │   ├── main.py     # Ponto de entrada da aplicação
 │   ├── room_input/
@@ -46,7 +47,8 @@ CV_Project/
 │   ├── scene/
 │   │   ├── catalog.py    # Leitura do catálogo e dos modelos glTF (Trimesh)
 │   │   ├── furniture.py  # Móveis colocados e caixas de colisão
-│   │   └── luminaires.py # Luzes colocadas (teto, chão, num móvel) e regras
+│   │   ├── luminaires.py # Luzes colocadas (teto, chão, num móvel) e regras
+│   │   └── luminaire_models.py # Modelos 3D das luminárias
 │   ├── rendering/
 │   │   ├── pipeline.py         # Pipeline da primeira pessoa
 │   │   ├── shadows/            # Shadow maps (spot, pontual em atlas 3×2, PCF)
@@ -57,6 +59,7 @@ CV_Project/
 │   │   ├── material.py         # Material PBR (glTF metallic-roughness)
 │   │   ├── textures.py         # Texturas dos modelos na GPU (com cache)
 │   │   ├── photometry.py       # lm -> candela e lux de cada luz (partilhado)
+│   │   ├── luminaire_pass.py   # Modelos das luminárias no G-buffer
 │   │   ├── lux_map.py          # Fase "Lux map": iluminância no plano de trabalho
 │   │   ├── indirect_light.py   # Estimativa da luz refletida (lux)
 │   │   ├── direct_light_pass.py# Luz direta provisória (fora da pipeline)
@@ -177,13 +180,14 @@ O botão **Primeira pessoa** põe-nos nessa posição, à altura dos olhos
 | Olhar à volta | Mexer o rato (fica preso à janela) |
 | Soltar o rato | `Esc` (para usar os botões e o painel da pipeline) |
 | Prender o rato outra vez | Clicar na vista |
+| Ligar / desligar uma luz | Clicar nela (com o rato preso, a mira do centro) |
 | Mudar a vista do G-buffer | `G` (Albedo → Normal → Posição → Profundidade → Material) |
 
 O corpo é um círculo de 25 cm de raio: não atravessa paredes nem móveis e
 desliza ao longo deles.
 
 Em cada frame corre a pipeline de [src/rendering/pipeline.py](src/rendering/pipeline.py)
-(Shadow maps → G-buffer → PBR shading → Blending). O mapa de lux não faz
+(Shadow maps → G-buffer → Luminárias → PBR shading → Blending). O mapa de lux não faz
 parte desta pipeline: só serve no editor. Com a fase PBR desligada, a imagem da vista é
 uma das texturas do G-buffer (ver [G-buffer](#g-buffer)), escolhida com `G`. A janela é uma janela OpenGL e cada fase recebe o contexto ModernGL
 em `Frame.context`; quando a pipeline devolve uma `moderngl.Texture`, é essa imagem
@@ -200,13 +204,23 @@ saltada e a seguinte recebe o resultado da anterior).
 
 Por baixo da mobília, a barra lateral tem as luminárias de
 [models/luminaires.json](models/luminaires.json): Downlight (spot de teto), Luz de teto
-(pontual), Candeeiro de pé (pontual) e Foco de leitura (spot). Por agora são pontos (um
-losango na cor da luz), sem modelo 3D.
+(pontual), Candeeiro de pé (pontual) e Foco de leitura (spot).
+
+Cada uma tem um modelo 3D simples, feito no Blender para o projeto
+(`models/luminaires/`: o `.blend` e o `.glb` exportado, que é o que o programa lê). O
+modelo tem até três grupos: `head` (a origem é o ponto da luz), `base` (assenta no chão ou
+no móvel) e `pole` (de z = 0 a 1, esticado até à altura da luz). Os materiais emissivos
+brilham na cor da luz. Os modelos **não tapam a luz**: não entram nos shadow maps, por isso
+as sombras e o mapa de lux são iguais com e sem eles (também não fazem sombra). Sem ficheiro
+de modelo, a luz aparece no editor como um losango.
 
 | Ação | Como |
 |------|------|
 | Colocar | Arrastar um cartão para a sala. As de teto ficam a 2 cm do teto; as outras ficam no chão ou, largadas em cima de um móvel, **presas a ele** (acompanham-no e são apagadas com ele) |
-| Selecionar / mover / apagar | Como os móveis (clicar no losango, arrastar, `Delete`) |
+| Selecionar / mover / apagar | Como os móveis (clicar na luz, arrastar, `Delete`) |
+| Rodar | `Q` / `E`: o candeeiro roda à volta da luz, que não sai do sítio (as de teto são redondas e não rodam). Em cima de um móvel, o pé fica virado para o centro até ser rodado à mão |
+| Ligar / desligar | Interruptor "Luz" no painel da seleção (por cima do fluxo), ou clicar outra vez na luz já selecionada. Na primeira pessoa, apontar a mira do centro a uma luz e clicar |
+| Todas de uma vez | Botão "Desligar todas as luzes" / "Ligar todas as luzes" no fundo da barra lateral, no editor e na primeira pessoa |
 | Editar | No painel da seleção: fluxo (lm), cor (K) e altura, com `-` / `+` |
 
 Os spots mostram no chão o círculo da zona bem iluminada. Uma luz não pode ficar dentro
@@ -215,6 +229,10 @@ portas, móveis ou na pessoa. Na primeira pessoa, cada luminária tem o seu shad
 (até 4 spots e 2 pontuais com sombra; o painel avisa quando uma luz fica sem); a imagem
 iluminada vem com a fase PBR.
 Detalhes e fotometria: [docs/luminarias/README.md](docs/luminarias/README.md).
+
+Uma luz desligada não conta para a imagem, para as sombras (nem para o limite delas) nem
+para o mapa de lux, mas guarda o fluxo e a cor. Com todas desligadas, a primeira pessoa
+mostra a sala quase às escuras (10 lx, só na imagem), para se encontrarem as luzes.
 
 ## Mapa de lux
 

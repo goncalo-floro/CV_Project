@@ -231,7 +231,7 @@ def grid_mask(
 
 def lux_key(light: Any) -> tuple:
     """What changes the map (not the colour)."""
-    key = shadow_key(light) + (light.flux_lm, getattr(light, "downward", False))
+    key = shadow_key(light) + (light.flux_lm, getattr(light, "dome", False))
     if is_spot(light):
         key += (light.inner_angle_deg,)
     return key

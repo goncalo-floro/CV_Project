@@ -18,7 +18,7 @@ along walls and furniture instead of stopping dead.
 from __future__ import annotations
 
 from math import cos, hypot, radians, sin
-from typing import TYPE_CHECKING, Optional, Tuple
+from typing import TYPE_CHECKING, Optional, Sequence, Tuple
 
 import glm
 import numpy as np
@@ -31,6 +31,7 @@ else:
 
 if TYPE_CHECKING:
     from src.scene.furniture import FurnitureLayout
+    from src.scene.luminaires import PlacedLight
 
 
 EYE_HEIGHT = 1.6  # metres above the floor
@@ -92,6 +93,43 @@ class FirstPersonCamera:
                 player.x, player.y = x, y
                 return
 
+    # --- Pointing at a light -------------------------------------------------
+
+    def ray(self, pos: Tuple[int, int], area: pygame.Rect) -> Optional[np.ndarray]:
+        """Unit vector from the eyes through the window pixel ``pos``."""
+        projection = self.projection_matrix(area)
+        if projection is None:
+            return None
+        x = 2.0 * (pos[0] + 0.5 - area.left) / area.width - 1.0
+        y = 1.0 - 2.0 * (pos[1] + 0.5 - area.top) / area.height
+        camera_ray = np.array((x / projection[0, 0], y / projection[1, 1], -1.0))
+        world = self.view_matrix()[:3, :3].T @ camera_ray
+        return world / np.linalg.norm(world)
+
+    def light_at(
+        self,
+        pos: Tuple[int, int],
+        area: pygame.Rect,
+        lights: Sequence[PlacedLight],
+        surface: Optional[Sequence[float]] = None,
+    ) -> Optional[PlacedLight]:
+        """The nearest light under the pixel ``pos`` (its picking box).
+
+        ``surface``: the world point seen at that pixel, so that lights
+        behind a wall or a piece of furniture are not reached."""
+        ray = self.ray(pos, area)
+        if ray is None:
+            return None
+        eye = np.asarray(self.eye)
+        limit = np.inf if surface is None else np.linalg.norm(np.asarray(surface) - eye) + 0.01
+        nearest = None
+        for light in lights:
+            corners = np.asarray(light.box_corners())
+            distance = _ray_box(eye, ray, corners.min(axis=0), corners.max(axis=0))
+            if distance is not None and distance < limit:
+                nearest, limit = light, distance
+        return nearest
+
     # --- Matrices ----------------------------------------------------------
 
     @property
@@ -121,3 +159,13 @@ class FirstPersonCamera:
             radians(FIELD_OF_VIEW), area.width / area.height, NEAR_PLANE, FAR_PLANE
         )
         return np.array(projection, dtype=np.float64)
+
+
+def _ray_box(
+    origin: np.ndarray, ray: np.ndarray, low: np.ndarray, high: np.ndarray
+) -> Optional[float]:
+    """Distance at which ``ray`` enters the box (0 from inside), or ``None``."""
+    safe = np.where(np.abs(ray) < 1e-12, 1e-12, ray)
+    a, b = (low - origin) / safe, (high - origin) / safe
+    enter, leave = np.minimum(a, b).max(), np.maximum(a, b).min()
+    return float(max(enter, 0.0)) if leave >= max(enter, 0.0) else None

@@ -10,7 +10,7 @@ on an off-screen surface that is laid over it (see ``ui.gl_view``).
 """
 
 from pathlib import Path
-from typing import Tuple
+from typing import Optional, Tuple
 
 import moderngl
 import pygame
@@ -26,7 +26,7 @@ if __package__ and __package__.startswith("src."):
     from ..rendering.scene_lights import shadow_lights
     from ..room_input import RoomInputError, RoomPlan, load_dxf
     from ..scene.catalog import CatalogError, load_catalog
-    from ..scene.luminaires import load_light_presets
+    from ..scene.luminaires import PlacedLight, load_light_presets
     from ..scene.sun import SunSettings
 else:
     from rendering.daylight import daylight_for
@@ -35,7 +35,7 @@ else:
     from rendering.scene_lights import shadow_lights
     from room_input import RoomInputError, RoomPlan, load_dxf
     from scene.catalog import CatalogError, load_catalog
-    from scene.luminaires import load_light_presets
+    from scene.luminaires import PlacedLight, load_light_presets
     from scene.sun import SunSettings
 
 from .camera import OrbitCamera
@@ -148,6 +148,22 @@ def _mouse_look(walker: FirstPersonCamera, anchor: Tuple[int, int]) -> None:
     if dx or dy:
         walker.look(dx, dy)
         pygame.mouse.set_pos(anchor)
+
+
+def _light_at(
+    pos: Tuple[int, int],
+    area: pygame.Rect,
+    walker: FirstPersonCamera,
+    editor: FurnitureEditor,
+    pipeline: RenderPipeline,
+) -> Optional[PlacedLight]:
+    """First person: the light seen at the window pixel ``pos``, if any."""
+    if editor.layout is None or not editor.layout.lights or not area.collidepoint(pos):
+        return None
+    surface = pipeline.surface_at(
+        (pos[0] - area.left) / area.width, (pos[1] - area.top) / area.height
+    )
+    return walker.light_at(pos, area, editor.layout.lights, surface)
 
 
 def _move_work_plane(pipeline: RenderPipeline, step: int) -> None:
@@ -349,9 +365,22 @@ def run() -> None:
                 ):
                     editor.delete_selected()
 
-                # Mouse captured (first person): its movement is read once per
-                # frame (see ``_mouse_look`` below), and its clicks do nothing
-                # (the hidden cursor is not pointing at any button).
+                # Mouse captured (first person), left click: switch the light
+                # in the centre of the view, if any.
+                elif (
+                    event.type == pygame.MOUSEBUTTONDOWN
+                    and event.button == 1
+                    and mouse_locked
+                ):
+                    light = _light_at(
+                        layout.room_area.center, layout.room_area, walker, editor, pipeline
+                    )
+                    if light is not None:
+                        light.toggle()
+
+                # Otherwise its movement is read once per frame (see
+                # ``_mouse_look`` below) and its clicks do nothing (the hidden
+                # cursor is not pointing at any button).
                 elif (
                     event.type
                     in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP)
@@ -387,10 +416,17 @@ def run() -> None:
                         # change a setting; clicking the view captures the mouse.
                         setting_action = window.pipeline_panel.button_at(event.pos)
                         pass_index = window.pipeline_panel.pass_at(event.pos)
-                        if setting_action is not None:
+                        light = _light_at(
+                            event.pos, layout.room_area, walker, editor, pipeline
+                        )
+                        if window.pipeline_panel.all_lights_button_at(event.pos):
+                            editor.layout.switch_all_lights()
+                        elif setting_action is not None:
                             setting_action()
                         elif pass_index is not None:
                             pipeline.toggle(pass_index)
+                        elif light is not None:
+                            light.toggle()  # pointed at with the free cursor
                         elif layout.room_area.collidepoint(event.pos):
                             mouse_locked = True
                             _lock_mouse(True, layout.room_area.center)
@@ -433,6 +469,10 @@ def run() -> None:
                         adjust = window.sidebar.adjust_button_at(event.pos)
                         if window.sidebar.delete_button_at(event.pos):
                             editor.delete_selected()
+                        elif window.sidebar.all_lights_button_at(event.pos):
+                            editor.layout.switch_all_lights()
+                        elif window.sidebar.switch_at(event.pos):
+                            editor.toggle_selected()
                         elif adjust is not None:
                             editor.adjust_selected(*adjust)  # +/- of a light
                         else:
@@ -542,11 +582,23 @@ def run() -> None:
                         layout.room_area.size,
                         context,
                         shadow_lights(editor.layout.lights, room),
-                        daylight,
+                        editor.layout.lights,
+                        daylight=daylight,
                     )
                 )
                 if not isinstance(image, moderngl.Texture):
                     image = None
+
+            # First person: the light a click would switch now.
+            aimed_light = None
+            if first_person and room is not None:
+                aimed_light = _light_at(
+                    layout.room_area.center if mouse_locked else pygame.mouse.get_pos(),
+                    layout.room_area,
+                    walker,
+                    editor,
+                    pipeline,
+                )
 
             # Editor lux map: only the shadow and lux passes run.
             lux = None
@@ -596,6 +648,7 @@ def run() -> None:
                 lux,
                 sun,
                 daylight,
+                aimed_light,
             )
             renderer.draw_overlay(screen)
             pygame.display.flip()  # show the finished frame

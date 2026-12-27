@@ -7,6 +7,7 @@ from typing import Any, Dict, Sequence, Tuple
 import numpy as np
 
 from .gpu_scene import CEILING_COLOR, FLOOR_COLOR, WALL_COLOR
+from .photometry import dome_beam
 
 GLASS_REFLECTANCE = 0.08  # ~4 % per face; the rest leaves through the window
 DOOR_REFLECTANCE = 0.0  # a hole
@@ -83,8 +84,8 @@ def _beam_weights(light: Any) -> np.ndarray:
         cos_inner = cos(radians(min(light.inner_angle_deg, light.outer_angle_deg)))
         t = np.clip((_SPHERE @ axis - cos_outer) / max(cos_inner - cos_outer, 1e-9), 0.0, 1.0)
         return t * t * (3 - 2 * t)  # the shader's smoothstep
-    if getattr(light, "downward", False):
-        return np.maximum(-_SPHERE[:, 2], 0.0)  # Lambertian, cos from straight down
+    if getattr(light, "dome", False):
+        return dome_beam(-_SPHERE[:, 2])
     return np.ones(len(_SPHERE))
 
 
@@ -135,7 +136,7 @@ _cache: Dict[tuple, Tuple[Any, float]] = {}
 
 
 def _light_key(light: Any) -> tuple:
-    key = (tuple(light.position), getattr(light, "downward", False))
+    key = (tuple(light.position), getattr(light, "dome", False))
     if hasattr(light, "direction"):
         key += (tuple(light.direction), light.inner_angle_deg, light.outer_angle_deg)
     return key

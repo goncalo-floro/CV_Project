@@ -31,7 +31,7 @@ from .pipeline_panel import PipelinePanel
 from .gl_view import GLRenderer
 from .lux_legend import LuxLegend
 from .room_view import FurnitureView
-from .sidebar import Sidebar
+from .sidebar import SELECTED_COLOR, Sidebar
 from .sun_gizmo import SunGizmo
 from .sun_panel import SunPanel
 
@@ -42,12 +42,14 @@ if __package__ and __package__.startswith("src."):
     from ..rendering.lux_map import LuxGrid, LuxMapPass
     from ..rendering.pipeline import RenderPipeline
     from ..room_input import RoomPlan
+    from ..scene.luminaires import PlacedLight
     from ..scene.sun import SunSettings
 else:
     from rendering.daylight import Daylight
     from rendering.lux_map import LuxGrid, LuxMapPass
     from rendering.pipeline import RenderPipeline
     from room_input import RoomPlan
+    from scene.luminaires import PlacedLight
     from scene.sun import SunSettings
 
 
@@ -148,6 +150,7 @@ class MainWindow:
         lux: Optional[LuxGrid] = None,
         sun: Optional[SunSettings] = None,
         daylight: Optional[Daylight] = None,
+        aimed_light: Optional[PlacedLight] = None,
     ) -> None:
         """Draw the 2D interface of one frame (everything but the 3D view,
         whose rectangle is left transparent; see :meth:`draw_view`).
@@ -171,8 +174,10 @@ class MainWindow:
             sun: The sun's settings (clock in first person, path in the
                 editor).
             daylight: What that sun gives in this frame.
+            aimed_light: In first person, the light a click would switch.
         """
         layout = self.layout(screen.get_size())
+        lights = editor.layout.lights if editor.layout is not None else ()
         # Header.
         screen.fill(BACKGROUND_COLOR)
         title = self.title_font.render("Interior Design Simulator", True, TEXT_COLOR)
@@ -225,6 +230,8 @@ class MainWindow:
                 self._draw_hint(
                     screen, layout.room_area, "Clica na vista para controlar a câmara"
                 )
+            if first_person is not None:
+                self._draw_aim(screen, layout.room_area, mouse_locked, aimed_light)
         else:
             message = self.body_font.render(
                 "Abre um ficheiro DXF para visualizar a sala.", True, SUBTITLE_COLOR
@@ -232,19 +239,21 @@ class MainWindow:
             screen.blit(message, message.get_rect(center=panel.center))
 
         if first_person is not None and pipeline is not None:
-            self.pipeline_panel.draw(screen, layout.sidebar, pipeline)
+            self.pipeline_panel.draw(screen, layout.sidebar, pipeline, lights)
             controls = (
                 "WASD / setas: andar   Shift: correr   Rato: olhar   "
                 "Esc: soltar o rato   Clique na vista: prender o rato   "
+                "Clique numa luz: ligar / desligar   "
                 "Q/E: hora   G: vista G-buffer"
             )
         else:
             self.sidebar.draw(
-                screen, layout.sidebar, editor.selected, editor.selection_note()
+                screen, layout.sidebar, editor.selected, editor.selection_note(), lights
             )
             controls = (
                 "Direito: orbitar   Roda: zoom   R: repor vista   "
-                "C: paredes   L: mapa de lux   S: sol   Q/E: rodar   Delete: apagar"
+                "C: paredes   L: mapa de lux   S: sol   Q/E: rodar   Delete: apagar   "
+                "Clique na luz selecionada: ligar / desligar"
             )
         screen.blit(
             self.small_font.render(controls, True, SUBTITLE_COLOR),
@@ -323,6 +332,26 @@ class MainWindow:
                 lux,
                 self.sun_gizmo.fit_points(room) if self.sun_gizmo.visible else (),
             )
+
+    def _draw_aim(
+        self,
+        screen: pygame.Surface,
+        area: pygame.Rect,
+        mouse_locked: bool,
+        light: Optional[PlacedLight],
+    ) -> None:
+        """First person: a small dot where the captured mouse points, and
+        what a click does when that is a light."""
+        color = SELECTED_COLOR if light is not None else TEXT_COLOR
+        if mouse_locked:
+            pygame.draw.circle(screen, (16, 19, 26), area.center, 4)
+            pygame.draw.circle(screen, color, area.center, 6 if light is not None else 3, 2)
+        if light is not None:
+            text = "Clica para {}: {}".format("desligar" if light.on else "ligar", light.preset.name)
+            label = self.body_font.render(text, True, color)
+            box = label.get_rect(midbottom=(area.centerx, area.bottom - 24)).inflate(20, 12)
+            pygame.draw.rect(screen, (16, 19, 26, 190), box, border_radius=8)
+            screen.blit(label, label.get_rect(center=box.center))
 
     def _draw_hint(self, screen: pygame.Surface, area: pygame.Rect, text: str) -> None:
         """A short message on a dark, half-transparent label, centred over

@@ -15,8 +15,8 @@ any object with the same textures (image-sized):
               a = 1 for emissive (light markers; only the sandbox writes it)
     position  xyz = world position
 
-Without them (no G-buffer yet) or without any light (no lamps and no
-``frame.daylight``), ``previous`` is handed on.
+Without them (no G-buffer yet) or without any luminaire or ``frame.daylight``,
+``previous`` is handed on.
 Texture units: 0..3 G-buffer, 8..14 shadow maps.
 """
 
@@ -24,7 +24,6 @@ from typing import Any, List, Optional, Tuple
 
 import moderngl
 
-from .daylight import NIGHT_VISION_LX
 from .indirect_light import ambient_lux
 from .photometry import GLSL_DIRECT_LIGHT, set_light_uniforms, set_sun_uniforms
 from .pipeline import PassSetting, RenderPass
@@ -36,6 +35,7 @@ MAX_LIGHTS = 64  # same as the lux map
 EV100 = 6.0  # home interior
 EXPOSURE = 1.0 / (1.2 * 2.0**EV100)  # physical camera, ISO 100
 AMBIENT_LX = 6.0  # without a room (e.g. the sandbox)
+NIGHT_LX = 10.0  # least light shown without lamps: just enough to find them
 EXPOSURE_STEP = 2 ** 0.5  # half a stop per click
 TONE_MAPPINGS = ("ACES", "exponencial")
 PCF_RADIUS = 1
@@ -161,7 +161,9 @@ class PBRShadingPass(RenderPass):
         ctx = getattr(frame, "context", None)
         lights = list(getattr(frame, "lights", None) or ())[:MAX_LIGHTS]
         daylight = getattr(frame, "daylight", None)
-        if ctx is None or not (lights or daylight) or not is_gbuffer(previous):
+        # Lights that exist but are all off still give an image: a dark room.
+        has_light = lights or daylight or getattr(frame, "luminaires", None)
+        if ctx is None or not has_light or not is_gbuffer(previous):
             return previous
         size = previous.normal.size
         self._prepare(ctx, size)
@@ -182,8 +184,10 @@ class PBRShadingPass(RenderPass):
         # Without shadow maps the sun would shine through walls and ceiling.
         self.frame_sun = daylight.sun if daylight and shadows_on else None
         if daylight:
-            self.ambient_lx = max(self.ambient_lx + daylight.indoor_lx, NIGHT_VISION_LX)
+            self.ambient_lx += daylight.indoor_lx
             self.frame_exposure *= daylight.exposure_scale
+        if not lights:  # at night, or in a room without windows
+            self.ambient_lx = max(self.ambient_lx, NIGHT_LX)
         set_sun_uniforms(program, self.frame_sun)
 
         _set(program, "u_eye", tuple(float(v) for v in frame.camera.eye))

@@ -7,6 +7,7 @@ The plan (see the project presentation) is a deferred renderer:
 2. :class:`GBufferPass`: render the scene once from the camera, storing per
    pixel its position, normal and PBR material (base colour, metallic,
    roughness) instead of a final colour.
+   :class:`LuminairePass` then adds the luminaires' 3D models to it.
 3. :class:`PBRShadingPass`: light every pixel of the G-buffer with every
    lamp (lumens, Kelvin), with the glTF metallic-roughness model and the
    shadow maps.
@@ -48,6 +49,7 @@ by ``ui.gl_view``.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from struct import unpack
 from time import perf_counter
 from typing import TYPE_CHECKING, Any, Callable, List, Optional, Sequence, Tuple
 
@@ -69,7 +71,10 @@ class Frame:
     size: Tuple[int, int]  # output image size in pixels
     # The window's ModernGL context (``None`` when running without a window).
     context: Optional[moderngl.Context] = None
-    lights: Sequence[Any] = ()
+    lights: Sequence[Any] = ()  # only the ones that are on
+    # Every light as placed (scene.luminaires.PlacedLight), on or off, to
+    # draw their 3D models.
+    luminaires: Sequence[Any] = ()
     # Sun and sky (``rendering.daylight.Daylight``); ``None``: lamps only.
     daylight: Optional[Any] = None
 
@@ -121,6 +126,7 @@ def _default_passes() -> List[RenderPass]:
     """The pipeline's passes, in order. Imported here, not at the top,
     because those modules import :class:`RenderPass` from this one."""
     from .gbuffer_pass import GBufferPass
+    from .luminaire_pass import LuminairePass
     from .pbr_pass import PBRShadingPass
     from .shadow_pass import ShadowMapPass
     from .transparent_pass import TransparentPass
@@ -131,7 +137,7 @@ def _default_passes() -> List[RenderPass]:
     # PBR pass's image.
     gbuffer = GBufferPass(shadows)
     pbr = PBRShadingPass(shadows)
-    return [shadows, gbuffer, pbr, TransparentPass(shadows, gbuffer, pbr)]
+    return [shadows, gbuffer, LuminairePass(gbuffer), pbr, TransparentPass(shadows, gbuffer, pbr)]
 
 
 @dataclass
@@ -210,6 +216,24 @@ class RenderPipeline:
         from .gbuffer import MODES
 
         return MODES[self.debug_mode % len(MODES)]
+
+    def surface_at(self, x: float, y: float) -> Optional[Tuple[float, float, float]]:
+        """World point of the opaque surface the last image shows at ``x``,
+        ``y`` (0..1, from the top left); ``None`` if not known."""
+        from .gbuffer_pass import GBufferPass
+
+        found = next((p for p in self.passes if isinstance(p, GBufferPass)), None)
+        if found is None or not found.enabled or found.gbuffer is None:
+            return None
+        gbuffer = found.gbuffer
+        if gbuffer.framebuffer is None or not (0 <= x < 1 and 0 <= y < 1):
+            return None
+        width, height = gbuffer.size
+        pixel = (int(x * width), height - 1 - int(y * height), 1, 1)
+        # Attachment 2 = position (gbuffer.targets.ATTACHMENTS); w = geometry.
+        data = gbuffer.framebuffer.read(pixel, components=4, attachment=2, dtype="f4")
+        *point, hit = unpack("4f", data)
+        return tuple(point) if hit > 0.5 else None
 
     def toggle(self, index: int) -> None:
         """Switch pass number ``index`` (0-based) on or off."""

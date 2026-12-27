@@ -6,31 +6,33 @@ implementar" for the placeholders, "desligada" when switched off) and,
 once implemented, the time it took in the last frame, or its error in red
 if it failed. The G-buffer row also names the attachment shown (key G).
 Under a pass, each of its ``settings()`` gets a line with "-" / "+".
+At the bottom, a button switches every light on / off.
 Below the list, a note says what the view shows: the G-buffer debug view,
 or the simple ModernGL preview when the pipeline produced no image.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Callable, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, List, Optional, Sequence, Tuple
 
 import pygame
 
 from .sidebar import (
     CARD_COLOR,
     CARD_HOVER_COLOR,
+    ON_COLOR,
     SELECTED_COLOR,
     SIDEBAR_COLOR,
     SUBTITLE_COLOR,
     TEXT_COLOR,
+    draw_all_lights_button,
+    draw_switch,
 )
 
 if TYPE_CHECKING:
     from src.rendering.pipeline import RenderPipeline
 
 
-ON_COLOR = (90, 200, 120)
-OFF_COLOR = (82, 94, 114)
 DISABLED_TEXT_COLOR = (120, 130, 146)
 ERROR_TEXT_COLOR = (235, 110, 110)
 _PADDING = 12
@@ -49,6 +51,11 @@ class PipelinePanel:
         self.small_font = pygame.font.Font(None, 16)
         self._rows: List[Tuple[pygame.Rect, int]] = []  # (row, pass index)
         self._buttons: List[Tuple[pygame.Rect, Callable[[], None]]] = []
+        self._all_lights_rect: Optional[pygame.Rect] = None
+
+    def all_lights_button_at(self, pos: Tuple[int, int]) -> bool:
+        """Whether ``pos`` is on the button that switches every light."""
+        return self._all_lights_rect is not None and self._all_lights_rect.collidepoint(pos)
 
     def button_at(self, pos: Tuple[int, int]) -> Optional[Callable[[], None]]:
         return next((action for rect, action in self._buttons if rect.collidepoint(pos)), None)
@@ -58,9 +65,15 @@ class PipelinePanel:
         return next((index for rect, index in self._rows if rect.collidepoint(pos)), None)
 
     def draw(
-        self, screen: pygame.Surface, rect: pygame.Rect, pipeline: RenderPipeline
+        self,
+        screen: pygame.Surface,
+        rect: pygame.Rect,
+        pipeline: RenderPipeline,
+        lights: Sequence[Any] = (),
     ) -> None:
+        """``lights``: the room's ``PlacedLight`` objects."""
         pygame.draw.rect(screen, SIDEBAR_COLOR, rect, border_radius=12)
+        self._all_lights_rect = draw_all_lights_button(screen, rect, self.body_font, lights)
         left = rect.left + _PADDING
         width = rect.width - 2 * _PADDING
         screen.blit(
@@ -153,9 +166,4 @@ class PipelinePanel:
 
     def _draw_switch(self, screen: pygame.Surface, row: pygame.Rect, on: bool) -> None:
         """Small on / off switch at the right of a row (knob right = on)."""
-        width, height = _SWITCH_SIZE
-        track = pygame.Rect(row.right - width - 8, row.centery - height // 2, width, height)
-        pygame.draw.rect(screen, ON_COLOR if on else OFF_COLOR, track, border_radius=height // 2)
-        radius = height // 2 - 2
-        knob_x = track.right - radius - 3 if on else track.left + radius + 3
-        pygame.draw.circle(screen, TEXT_COLOR, (knob_x, track.centery), radius)
+        draw_switch(screen, row.right - 8, row.centery, on)

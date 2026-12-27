@@ -235,6 +235,12 @@ class FurnitureLayout:
     def remove_light(self, light: PlacedLight) -> None:
         self.lights.remove(light)
 
+    def switch_all_lights(self) -> None:
+        """Every light off; or, if none is on, every light on."""
+        on = not any(light.on for light in self.lights)
+        for light in self.lights:
+            light.on = on
+
 
 def _point_segment_distance(point: np.ndarray, a: np.ndarray, b: np.ndarray) -> float:
     """Distance from ``point`` to the segment ``ab``."""

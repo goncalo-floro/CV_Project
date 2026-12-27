@@ -8,7 +8,7 @@ transparent surface (:meth:`MainWindow.draw`) that is laid over it.
 Layout of the window, from top to bottom:
 
 * header: title, name of the open file, "Abrir projeto", "Mapa de lux"
-  (editor only), "Primeira pessoa" (or "Voltar" in first-person mode), the
+  and "Sol" (editor only), "Primeira pessoa" (or "Voltar" in first-person mode), the
   full screen button (first person only) and the button that hides / shows
   the side panel;
 * the 3D room view, with the room summary, the messages (last error,
@@ -39,20 +39,26 @@ from .gl_view import GLRenderer
 from .lux_legend import LuxLegend
 from .room_view import FurnitureView
 from .sidebar import Sidebar
+from .sun_gizmo import SunGizmo
+from .sun_panel import SunPanel
 from .theme import px
 
 
 # Works both as ``python src/main.py`` and as ``python -m src.main``.
 if __package__ and __package__.startswith("src."):
+    from ..rendering.daylight import Daylight
     from ..rendering.lux_map import LuxGrid, LuxMapPass
     from ..rendering.pipeline import RenderPipeline
     from ..room_input import RoomPlan
     from ..scene.luminaires import PlacedLight
+    from ..scene.sun import SunSettings
 else:
+    from rendering.daylight import Daylight
     from rendering.lux_map import LuxGrid, LuxMapPass
     from rendering.pipeline import RenderPipeline
     from room_input import RoomPlan
     from scene.luminaires import PlacedLight
+    from scene.sun import SunSettings
 
 
 TRANSPARENT = (0, 0, 0, 0)  # where the interface lets the 3D view show
@@ -73,12 +79,14 @@ _EDITOR_CONTROLS = (
     ("R", "repor vista"),
     ("C", "paredes"),
     ("L", "mapa de lux"),
+    ("S", "sol"),
     ("Tab", "painel"),
     ("Clique na luz selecionada", "ligar / desligar"),
 )
 _WALK_CONTROLS = (
     ("WASD / setas", "andar"),
     ("Rato", "olhar"),
+    ("Q / E", "hora"),
     ("Esc", "soltar o rato"),
     ("Clique na vista", "prender o rato"),
     ("Shift", "correr"),
@@ -98,6 +106,7 @@ class WindowLayout:
 
     open_button: pygame.Rect
     lux_button: pygame.Rect  # "Mapa de lux" (editor only)
+    sun_button: pygame.Rect  # "Sol" (editor only)
     view_button: pygame.Rect  # "Primeira pessoa" / "Voltar"
     fullscreen_button: pygame.Rect  # first person only
     sidebar_button: pygame.Rect  # hides / shows the side panel
@@ -124,6 +133,8 @@ class MainWindow:
         # Toggled with the "Mapa de lux" button or L.
         self.lux_map = False
         self.lux_legend = LuxLegend()
+        self.sun_panel = SunPanel()  # first person: clock and small plan
+        self.sun_gizmo = SunGizmo()  # editor: the sun's path ("Sol" button or S)
         # Clickable area of the warnings box, or None when it is not shown.
         self.warning_rect: Optional[pygame.Rect] = None
         self.error_rect: Optional[pygame.Rect] = None  # same, for the error
@@ -151,6 +162,7 @@ class MainWindow:
             return WindowLayout(
                 open_button=_NOWHERE,
                 lux_button=_NOWHERE,
+                sun_button=_NOWHERE,
                 view_button=_NOWHERE,
                 fullscreen_button=_NOWHERE,
                 sidebar_button=_NOWHERE,
@@ -165,7 +177,7 @@ class MainWindow:
 
         # Header buttons, from right to left; without labels if with them
         # there would be little room left for the title.
-        labels = [] if first_person else ["Abrir projeto", "Mapa de lux"]
+        labels = [] if first_person else ["Abrir projeto", "Mapa de lux", "Sol"]
         labels.append(_view_label(first_person))
         labelled = sum(theme.button_width(label) + gap for label in labels)
         icons = (2 if first_person else 1) * (button_height + gap)
@@ -184,6 +196,7 @@ class MainWindow:
         sidebar_button = place()
         fullscreen_button = place() if first_person else _NOWHERE
         view_button = place(labels[-1])
+        sun_button = _NOWHERE if first_person else place(labels[2])
         lux_button = _NOWHERE if first_person else place(labels[1])
         open_button = _NOWHERE if first_person else place(labels[0])
         title_area = pygame.Rect(margin, 0, max(0, right - margin), header_height)
@@ -210,6 +223,7 @@ class MainWindow:
         return WindowLayout(
             open_button,
             lux_button,
+            sun_button,
             view_button,
             fullscreen_button,
             sidebar_button,
@@ -233,6 +247,8 @@ class MainWindow:
         pipeline: Optional[RenderPipeline] = None,
         mouse_locked: bool = False,
         lux: Optional[LuxGrid] = None,
+        sun: Optional[SunSettings] = None,
+        daylight: Optional[Daylight] = None,
         aimed_light: Optional[PlacedLight] = None,
     ) -> None:
         """Draw the 2D interface of one frame (everything but the 3D view,
@@ -254,6 +270,9 @@ class MainWindow:
             mouse_locked: In first person, whether the mouse is captured
                 (otherwise a hint says how to capture it again).
             lux: The lux map shown in the editor, or ``None``.
+            sun: The sun's settings (clock in first person, path in the
+                editor).
+            daylight: What that sun gives in this frame.
             aimed_light: In first person, the light a click would switch.
         """
         layout = self.layout(screen.get_size(), first_person is not None)
@@ -297,6 +316,12 @@ class MainWindow:
             self.lux_legend.draw(screen, area, lux)
         else:
             self.lux_legend.hide()
+        if room is None or sun is None:
+            pass
+        elif first_person is None:
+            self.sun_gizmo.draw(screen, area, camera, room, sun)
+        else:
+            self.sun_panel.draw(screen, area, sun, daylight, room, first_person.player)
 
         # Along the top of the view: the summary, then the messages.
         top = area.top + px(12)
@@ -376,6 +401,7 @@ class MainWindow:
                 editor.player_view(),
                 editor.light_views(),
                 lux,
+                self.sun_gizmo.fit_points(room) if self.sun_gizmo.visible else (),
             )
 
     def _draw_aim(
@@ -445,6 +471,14 @@ class MainWindow:
                 "Mapa de lux",
                 "lux",
                 theme.ACTIVE if self.lux_map else theme.NEUTRAL,
+                has_room,
+                True,
+            ),
+            (
+                layout.sun_button,
+                "Sol",
+                "sun",
+                theme.ACTIVE if self.sun_gizmo.visible else theme.NEUTRAL,
                 has_room,
                 True,
             ),

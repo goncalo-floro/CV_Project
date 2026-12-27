@@ -48,10 +48,11 @@ CV_Project/
 │   │   ├── catalog.py    # Leitura do catálogo e dos modelos glTF (Trimesh)
 │   │   ├── furniture.py  # Móveis colocados e caixas de colisão
 │   │   ├── luminaires.py # Luzes colocadas (teto, chão, num móvel) e regras
-│   │   └── luminaire_models.py # Modelos 3D das luminárias
+│   │   ├── luminaire_models.py # Modelos 3D das luminárias
+│   │   └── sun.py        # Posição do sol: hora, lado e inclinação
 │   ├── rendering/
 │   │   ├── pipeline.py         # Pipeline da primeira pessoa
-│   │   ├── shadows/            # Shadow maps (spot, pontual em atlas 3×2, PCF)
+│   │   ├── shadows/            # Shadow maps (spot, pontual em atlas 3×2, sol, PCF)
 │   │   ├── gbuffer/            # G-buffer: texturas, shaders e vista de depuração
 │   │   ├── gpu_scene.py        # Sala e mobília na GPU
 │   │   ├── shadow_pass.py      # Fase "Shadow maps"
@@ -60,8 +61,10 @@ CV_Project/
 │   │   ├── textures.py         # Texturas dos modelos na GPU (com cache)
 │   │   ├── photometry.py       # lm -> candela e lux de cada luz (partilhado)
 │   │   ├── luminaire_pass.py   # Modelos das luminárias no G-buffer
+│   │   ├── luminaire_casters.py# Sombra das luminárias ao sol
 │   │   ├── lux_map.py          # Fase "Lux map": iluminância no plano de trabalho
 │   │   ├── indirect_light.py   # Estimativa da luz refletida (lux)
+│   │   ├── daylight.py         # Sol e céu: lux, cor e exposição
 │   │   ├── direct_light_pass.py# Luz direta provisória (fora da pipeline)
 │   │   └── scene_lights.py     # Luminárias -> luzes do renderer
 │   └── ui/
@@ -76,6 +79,8 @@ CV_Project/
 │       ├── pipeline_panel.py   # Painel com as fases da pipeline
 │       ├── room_view.py        # Geometria da sala (faces, aberturas) e seleção com o rato
 │       ├── sidebar.py          # Barra lateral com o catálogo
+│       ├── sun_gizmo.py        # Percurso do sol arrastável (editor)
+│       ├── sun_panel.py        # Relógio e mini-planta (primeira pessoa)
 │       └── theme.py            # Aspeto da interface: cores, fontes, escala, botões e ícones
 ├── requirements.txt
 ├── CREDITS.md      # Autores e licenças dos modelos/texturas externos
@@ -156,6 +161,7 @@ A barra lateral mostra os objetos de [models/catalog.json](models/catalog.json).
 | Desselecionar | Clicar num sítio vazio |
 | Cortar paredes | `C` alterna as paredes viradas para a câmara entre 0.30 m e a altura total |
 | Esconder / mostrar a barra lateral | `Tab`, ou o último botão do topo (começa escondida em janelas estreitas) |
+| Sol | Botão "Sol" ou `S` (ver [Sol](#sol)) |
 | Mapa de lux | Botão "Mapa de lux" ou `L` (ver [Mapa de lux](#mapa-de-lux)) |
 
 Cada móvel tem uma **caixa de colisão**: a caixa envolvente do modelo, rodada
@@ -182,6 +188,7 @@ O botão **Primeira pessoa** põe-nos nessa posição, à altura dos olhos
 | Olhar à volta | Mexer o rato (fica preso à janela) |
 | Soltar o rato | `Esc` (para usar os botões e o painel da pipeline) |
 | Prender o rato outra vez | Clicar na vista |
+| Mudar a hora do sol | `Q` / `E`: 15 minutos por toque, continua com a tecla carregada (ver [Sol](#sol)) |
 | Ligar / desligar uma luz | Clicar nela (com o rato preso, a mira do centro) |
 | Esconder / mostrar o painel da pipeline | `Tab`; se não couber na janela, a roda do rato percorre-o |
 | Ecrã inteiro, só com a vista | `F`, ou o botão no topo; `Esc` para sair |
@@ -208,6 +215,20 @@ ou o erro a vermelho se a fase falhou); a linha do G-buffer diz também que text
 está a ser mostrada. Clicar numa fase liga-a ou desliga-a (uma fase desligada é
 saltada e a seguinte recebe o resultado da anterior).
 
+## Sol
+
+No **editor**, o botão "Sol" (ou `S`) mostra o percurso do sol por cima da casa. Arrastar o
+**sol** muda a inclinação (a altura ao meio-dia: baixo como no inverno, alto como no verão);
+arrastar a **bola branca** do anel muda a direção de onde vem.
+
+Na **primeira pessoa**, `Q` / `E` mudam a hora (de 15 em 15 minutos), e a caixa no canto mostra o relógio, a
+mini-planta com o lado do sol e a luz natural média (em ecrã inteiro a caixa esconde-se, mas
+as teclas continuam a funcionar). A luz entra pelas janelas, com sombras, e à noite ficam só
+as lâmpadas.
+
+O mapa de lux do editor não conta o sol. Fórmulas e limites:
+[docs/sol/README.md](docs/sol/README.md).
+
 ## Luminárias
 
 Por baixo da mobília, a barra lateral tem as luminárias de
@@ -218,8 +239,9 @@ Cada uma tem um modelo 3D simples, feito no Blender para o projeto
 (`models/luminaires/`: o `.blend` e o `.glb` exportado, que é o que o programa lê). O
 modelo tem até três grupos: `head` (a origem é o ponto da luz), `base` (assenta no chão ou
 no móvel) e `pole` (de z = 0 a 1, esticado até à altura da luz). Os materiais emissivos
-brilham na cor da luz. Os modelos **não tapam a luz**: não entram nos shadow maps, por isso
-as sombras e o mapa de lux são iguais com e sem eles (também não fazem sombra). Sem ficheiro
+brilham na cor da luz. Os modelos **não tapam a luz das lâmpadas** (um candeeiro
+taparia a sua própria luz), por isso essas sombras e o mapa de lux são iguais com e sem
+eles. Só fazem sombra ao **sol**, ligados ou desligados. Sem ficheiro
 de modelo, a luz aparece no editor como um losango.
 
 | Ação | Como |
@@ -326,7 +348,7 @@ float visibility = point_visibility(slot, world_pos, normal);   // luzes PointLi
 ### Regras
 
 - Até **4 spots** e **2 pontuais** com sombra; as restantes iluminam sem sombra.
-- Unidades de textura **8 a 13** ficam reservadas para os shadow maps.
+- Unidades de textura **8 a 14** ficam reservadas para os shadow maps.
 - Mundo em metros, Z para cima; `normal` e `world_pos` em coordenadas do mundo.
 - Objetos próprios: basta cumprirem `shadows.ShadowCaster` (`positions`, `indices`,
   `model`). Se mudarem, o número passado em `casters_version` tem de mudar.
@@ -372,7 +394,7 @@ mostra uma das texturas, e `G` passa à seguinte:
 Regras para quem ler o G-buffer (fase PBR):
 
 - `gbuffer.bind_textures(start_unit)` liga albedo, normal, position, material e depth a
-  unidades seguidas; não usar as unidades **8 a 13** (shadow maps).
+  unidades seguidas; não usar as unidades **8 a 14** (shadow maps).
 - `albedo.a < 0.5` quer dizer "sem geometria" (fundo).
 - `gbuffer.near` / `gbuffer.far` são os planos da câmara do último frame (para passar a
   profundidade a metros).

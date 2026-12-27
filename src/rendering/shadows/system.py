@@ -14,12 +14,14 @@ import moderngl
 
 from .casters import ShadowCaster
 from .point_shadow_map import DEFAULT_FACE_SIZE, PointShadowMap
+from .lights import SunLight
 from .shadow_map import DEFAULT_RESOLUTION, SpotShadowMap
+from .sun_shadow_map import SunShadowMap
 
 # GLSL arrays have a fixed size: these must match shaders/shadow_system.glsl.
 MAX_SPOT_SHADOWS = 4
 MAX_POINT_SHADOWS = 2
-# Shadow maps use texture units 8..13; the low ones stay free for the caller
+# Shadow maps use texture units 8..14 (the sun's is the last); the low ones stay free for the caller
 # (G-buffer, material textures).
 FIRST_TEXTURE_UNIT = 8
 
@@ -30,6 +32,8 @@ def shadow_key(light: Any) -> tuple:
     Flux and colour temperature are left out on purpose: dimming a lamp does
     not move its shadows. Values are copied into tuples, so changing a
     ``glm.vec3`` in place is noticed too."""
+    if isinstance(light, SunLight):
+        return ("SunLight", tuple(light.direction), tuple(light.center), light.radius)
     key = (type(light).__name__, tuple(light.position), light.range_m)
     if hasattr(light, "direction"):
         key += (tuple(light.direction), light.outer_angle_deg)
@@ -67,6 +71,7 @@ class ShadowSystem:
         self.rendered_last_update = 0
         self._spots: List[_Slot] = []
         self._points: List[_Slot] = []
+        self._suns: List[_Slot] = []  # one, or none at night
         self._slot_of_light: List[int] = []
         # Bound to the unused sampler units, so every sampler has a valid map.
         self._empty = ctx.depth_texture((1, 1))
@@ -77,6 +82,7 @@ class ShadowSystem:
         lights: Sequence[Any],
         casters: Iterable[ShadowCaster],
         casters_version: Optional[int] = None,
+        sun: Optional[SunLight] = None,
     ) -> int:
         """Bring the shadow maps up to date.
 
@@ -85,6 +91,8 @@ class ShadowSystem:
             casters: Everything that blocks light.
             casters_version: A number that changes whenever the casters change
                 (``GpuScene.version``). None means "unknown": redraw all.
+            sun: The sun, kept apart from ``lights`` (it has no position and
+                no entry in ``maps``). None at night.
 
         Returns:
             The number of maps that were redrawn.
@@ -105,6 +113,12 @@ class ShadowSystem:
             self._points,
             points[:MAX_POINT_SHADOWS],
             lambda: PointShadowMap(self.ctx, self.face_size),
+            casters,
+            casters_version,
+        ) + self._update_slots(
+            self._suns,
+            [sun] if sun is not None else [],
+            lambda: SunShadowMap(self.ctx),
             casters,
             casters_version,
         )
@@ -139,7 +153,7 @@ class ShadowSystem:
 
     def invalidate(self) -> None:
         """Redraw every map on the next update (e.g. a setting changed)."""
-        for slot in self._spots + self._points:
+        for slot in self._spots + self._points + self._suns:
             slot.key = None
 
     def bind(self, program: moderngl.Program, pcf_radius: int = 1) -> None:
@@ -168,12 +182,20 @@ class ShadowSystem:
         _write_array(program, "u_point_far", [struct.pack("f", m.far) for m in points])
         _write_array(program, "u_point_texel", [struct.pack("f", m.texel_size) for m in points])
 
+        _set(program, "u_sun_shadow_count", len(self._suns))
+        sun_unit = FIRST_TEXTURE_UNIT + MAX_SPOT_SHADOWS + MAX_POINT_SHADOWS
+        _set_samplers(program, "u_sun_map", self._bind_textures(self._suns, 1, sun_unit))
+        suns = [slot.shadow_map for slot in self._suns]
+        _write_array(program, "u_sun_vp", [m.light_view_projection.to_bytes() for m in suns])
+        _write_array(program, "u_sun_texel", [struct.pack("f", m.texel_size) for m in suns])
+
     def release(self) -> None:
         """Free every GPU object."""
-        for slot in self._spots + self._points:
+        for slot in self._spots + self._points + self._suns:
             slot.shadow_map.release()
         self._spots.clear()
         self._points.clear()
+        self._suns.clear()
         self.maps, self._slot_of_light = [], []
         self._empty.release()
 

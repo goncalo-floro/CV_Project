@@ -19,7 +19,7 @@ and blended with the already tone-mapped image (display colours, not light),
 so bright highlights on glass are clipped. Blending in HDR before a final
 tone-mapping pass is the planned upgrade (.claude/blending-plan.md).
 
-Texture units: 0..3 material (``rendering.material``), 8..13 shadow maps.
+Texture units: 0..3 material (``rendering.material``), 8..14 shadow maps.
 """
 
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
@@ -40,7 +40,7 @@ from .pbr_pass import (
     TONE_MAPPINGS,
     PBRShadingPass,
 )
-from .photometry import GLSL_DIRECT_LIGHT, set_light_uniforms
+from .photometry import GLSL_DIRECT_LIGHT, set_light_uniforms, set_sun_uniforms
 from .pipeline import RenderPass
 from .shading_glsl import GLSL_BRDF, GLSL_SRGB, GLSL_TONE_MAP
 from .shadow_pass import ShadowMapPass
@@ -96,6 +96,10 @@ void main() {
         }
         vec3 L = normalize(u_pos[i] - P);
         radiance += brdf(N, V, L, albedo, metallic, roughness) * E * u_light_rgb[i];
+    }
+    float sun_lx = sun_illuminance(P, N);
+    if (sun_lx > 0.0) {
+        radiance += brdf(N, V, u_sun_dir, albedo, metallic, roughness) * sun_lx * u_sun_rgb;
     }
     radiance += ambient(N, V, albedo, metallic, roughness) * s.occlusion;
 
@@ -219,9 +223,10 @@ class TransparentPass(RenderPass):
         system.bind(program, PCF_RADIUS)
         shadows_on = self.shadow_pass.enabled and len(system.maps) == len(lights)
         set_light_uniforms(program, lights, system if shadows_on else None)
+        set_sun_uniforms(program, pbr.frame_sun)
         _set(program, "u_eye", tuple(float(v) for v in frame.camera.eye))
         _set(program, "u_ambient_lx", float(pbr.ambient_lx))
-        _set(program, "u_exposure", float(pbr.exposure))
+        _set(program, "u_exposure", float(pbr.frame_exposure))
         _set(program, "u_tone_mapping", TONE_MAPPINGS.index(pbr.tone_mapping))
         _set(program, "u_min_roughness", MIN_ROUGHNESS)
         program["u_view_proj"].write(column_major(gbuffer_pass.view_proj))

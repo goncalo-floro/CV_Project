@@ -75,6 +75,8 @@ class Frame:
     # Every light as placed (scene.luminaires.PlacedLight), on or off, to
     # draw their 3D models.
     luminaires: Sequence[Any] = ()
+    # Sun and sky (``rendering.daylight.Daylight``); ``None``: lamps only.
+    daylight: Optional[Any] = None
 
 
 @dataclass

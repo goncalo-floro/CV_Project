@@ -15,8 +15,9 @@ any object with the same textures (image-sized):
               a = 1 for emissive (light markers; only the sandbox writes it)
     position  xyz = world position
 
-Without them (no G-buffer yet) or without any luminaire, ``previous`` is handed on.
-Texture units: 0..3 G-buffer, 8..13 shadow maps.
+Without them (no G-buffer yet) or without any luminaire or ``frame.daylight``,
+``previous`` is handed on.
+Texture units: 0..3 G-buffer, 8..14 shadow maps.
 """
 
 from typing import Any, List, Optional, Tuple
@@ -24,7 +25,7 @@ from typing import Any, List, Optional, Tuple
 import moderngl
 
 from .indirect_light import ambient_lux
-from .photometry import GLSL_DIRECT_LIGHT, set_light_uniforms
+from .photometry import GLSL_DIRECT_LIGHT, set_light_uniforms, set_sun_uniforms
 from .pipeline import PassSetting, RenderPass
 from .shadow_pass import ShadowMapPass
 from .shading_glsl import GLSL_BRDF, GLSL_SRGB, GLSL_TONE_MAP
@@ -34,7 +35,7 @@ MAX_LIGHTS = 64  # same as the lux map
 EV100 = 6.0  # home interior
 EXPOSURE = 1.0 / (1.2 * 2.0**EV100)  # physical camera, ISO 100
 AMBIENT_LX = 6.0  # without a room (e.g. the sandbox)
-NIGHT_LX = 10.0  # every light switched off: just enough to find the lamps
+NIGHT_LX = 10.0  # least light shown without lamps: just enough to find them
 EXPOSURE_STEP = 2 ** 0.5  # half a stop per click
 TONE_MAPPINGS = ("ACES", "exponencial")
 PCF_RADIUS = 1
@@ -118,6 +119,10 @@ void main() {
         vec3 L = normalize(u_pos[i] - P);
         radiance += brdf(N, V, L, albedo, metallic, roughness) * E * u_light_rgb[i];
     }
+    float sun_lx = sun_illuminance(P, N);
+    if (sun_lx > 0.0) {
+        radiance += brdf(N, V, u_sun_dir, albedo, metallic, roughness) * sun_lx * u_sun_rgb;
+    }
     radiance += ambient(N, V, albedo, metallic, roughness) * ao;
 
     frag_color = vec4(to_srgb(tone_map(radiance)), 1.0);
@@ -143,6 +148,9 @@ class PBRShadingPass(RenderPass):
         self.exposure = EXPOSURE
         self.tone_mapping = TONE_MAPPINGS[0]
         self.ambient_lx = 0.0  # reflected lux of the last frame
+        # Exposure and sun of the last frame, for the transparent pass.
+        self.frame_exposure = self.exposure
+        self.frame_sun: Optional[Any] = None
         self.ctx: Optional[moderngl.Context] = None
         self.program: Optional[moderngl.Program] = None
         self.texture: Optional[moderngl.Texture] = None
@@ -152,9 +160,10 @@ class PBRShadingPass(RenderPass):
     def run(self, frame: Any, previous: Any) -> Any:
         ctx = getattr(frame, "context", None)
         lights = list(getattr(frame, "lights", None) or ())[:MAX_LIGHTS]
+        daylight = getattr(frame, "daylight", None)
         # Lights that exist but are all off still give an image: a dark room.
-        all_off = not lights and bool(getattr(frame, "luminaires", None))
-        if ctx is None or not (lights or all_off) or not is_gbuffer(previous):
+        has_light = lights or daylight or getattr(frame, "luminaires", None)
+        if ctx is None or not has_light or not is_gbuffer(previous):
             return previous
         size = previous.normal.size
         self._prepare(ctx, size)
@@ -171,15 +180,22 @@ class PBRShadingPass(RenderPass):
         set_light_uniforms(program, lights, system if shadows_on else None)
         room = getattr(frame, "room", None)
         self.ambient_lx = ambient_lux(room, frame.lights) if room is not None else AMBIENT_LX
-        if all_off:
-            self.ambient_lx = NIGHT_LX
+        self.frame_exposure = self.exposure
+        # Without shadow maps the sun would shine through walls and ceiling.
+        self.frame_sun = daylight.sun if daylight and shadows_on else None
+        if daylight:
+            self.ambient_lx += daylight.indoor_lx
+            self.frame_exposure *= daylight.exposure_scale
+        if not lights:  # at night, or in a room without windows
+            self.ambient_lx = max(self.ambient_lx, NIGHT_LX)
+        set_sun_uniforms(program, self.frame_sun)
 
         _set(program, "u_eye", tuple(float(v) for v in frame.camera.eye))
         _set(program, "u_ambient_lx", float(self.ambient_lx))
-        _set(program, "u_exposure", float(self.exposure))
+        _set(program, "u_exposure", float(self.frame_exposure))
         _set(program, "u_tone_mapping", TONE_MAPPINGS.index(self.tone_mapping))
         _set(program, "u_min_roughness", MIN_ROUGHNESS)
-        _set(program, "u_background", BACKGROUND)
+        _set(program, "u_background", daylight.sky_color if daylight else BACKGROUND)
 
         self._framebuffer.use()
         ctx.viewport = (0, 0, *size)

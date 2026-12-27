@@ -45,3 +45,18 @@ float point_visibility(int slot, vec3 world_pos, vec3 normal) {
     if (slot == 0) return POINT_SHADOW(0, u_point_face_vp0);
     return POINT_SHADOW(1, u_point_face_vp1);
 }
+
+uniform int u_sun_shadow_count;
+uniform sampler2DShadow u_sun_map;
+uniform mat4 u_sun_vp;
+uniform float u_sun_texel;
+
+// Visibility (0..1) of the sun, which is in direction "to_sun". An
+// orthographic projection has clip.w = 1, so spot_shadow works unchanged.
+float sun_visibility(vec3 world_pos, vec3 normal, vec3 to_sun) {
+    if (u_sun_shadow_count == 0) {
+        return 1.0;
+    }
+    return spot_shadow(u_sun_map, u_sun_vp, u_sun_texel, world_pos, normal, to_sun,
+                       u_shadow_pcf_radius);
+}

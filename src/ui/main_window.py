@@ -271,7 +271,8 @@ class MainWindow:
 
         # Along the top of the view: the summary, then the messages.
         top = area.top + px(12)
-        if room is not None:
+        # In first person, hiding the side panel hides the summary too.
+        if room is not None and (first_person is None or layout.sidebar.width):
             top = self._draw_room_summary(screen, area, room).bottom + px(8)
         self.error_rect = self.warning_rect = None
         if error_message:

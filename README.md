@@ -79,7 +79,8 @@ CV_Project/
 │       ├── room_view.py        # Geometria da sala (faces, aberturas) e seleção com o rato
 │       ├── sidebar.py          # Barra lateral com o catálogo
 │       ├── sun_gizmo.py        # Percurso do sol arrastável (editor)
-│       └── sun_panel.py        # Relógio e mini-planta (primeira pessoa)
+│       ├── sun_panel.py        # Relógio e mini-planta (primeira pessoa)
+│       └── theme.py            # Aspeto da interface: cores, fontes, escala, botões e ícones
 ├── requirements.txt
 ├── CREDITS.md      # Autores e licenças dos modelos/texturas externos
 └── README.md
@@ -158,6 +159,7 @@ A barra lateral mostra os objetos de [models/catalog.json](models/catalog.json).
 | Apagar | `Delete`, ou o botão "Apagar" |
 | Desselecionar | Clicar num sítio vazio |
 | Cortar paredes | `C` alterna as paredes viradas para a câmara entre 0.30 m e a altura total |
+| Esconder / mostrar a barra lateral | `Tab`, ou o último botão do topo (começa escondida em janelas estreitas) |
 | Sol | Botão "Sol" ou `S` (ver [Sol](#sol)) |
 | Mapa de lux | Botão "Mapa de lux" ou `L` (ver [Mapa de lux](#mapa-de-lux)) |
 
@@ -187,10 +189,16 @@ O botão **Primeira pessoa** põe-nos nessa posição, à altura dos olhos
 | Prender o rato outra vez | Clicar na vista |
 | Mudar a hora do sol | `Q` / `E` (ver [Sol](#sol)) |
 | Ligar / desligar uma luz | Clicar nela (com o rato preso, a mira do centro) |
+| Esconder / mostrar o painel da pipeline | `Tab`; se não couber na janela, a roda do rato percorre-o |
+| Ecrã inteiro, só com a vista | `F`, ou o botão no topo; `Esc` para sair |
 | Mudar a vista do G-buffer | `G` (Albedo → Normal → Posição → Profundidade → Material) |
 
 O corpo é um círculo de 25 cm de raio: não atravessa paredes nem móveis e
 desliza ao longo deles.
+
+As portas são desenhadas com as medidas do DXF (aro, folha e puxador) e fazem
+sombra. As exteriores estão fechadas, porque não se pode sair da casa; as
+interiores estão abertas e passa-se por elas (a folha aberta não tem colisão).
 
 Em cada frame corre a pipeline de [src/rendering/pipeline.py](src/rendering/pipeline.py)
 (Shadow maps → G-buffer → Luminárias → PBR shading → Blending). O mapa de lux não faz
@@ -213,9 +221,9 @@ No **editor**, o botão "Sol" (ou `S`) mostra o percurso do sol por cima da casa
 arrastar a **bola branca** do anel muda a direção de onde vem.
 
 Na **primeira pessoa**, `Q` / `E` mudam a hora, e a caixa no canto mostra o relógio, a
-mini-planta com o lado do sol e a luz natural média. A luz entra pelas janelas e portas, com
-sombras, e à noite ficam só as lâmpadas. A sala que abre por omissão (`sala_simples.dxf`)
-não tem janelas: para ver o sol, abrir por exemplo `sala_complexa.dxf`.
+mini-planta com o lado do sol e a luz natural média (em ecrã inteiro a caixa esconde-se, mas
+as teclas continuam a funcionar). A luz entra pelas janelas, com sombras, e à noite ficam só
+as lâmpadas.
 
 O mapa de lux do editor não conta o sol. Fórmulas e limites:
 [docs/sol/README.md](docs/sol/README.md).

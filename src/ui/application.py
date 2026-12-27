@@ -43,8 +43,9 @@ from .file_dialog import FileDialogError, choose_dxf_file
 from .first_person import FirstPersonCamera
 from .furniture_editor import FurnitureEditor
 from .gl_view import GLRenderer
-from .main_window import BACKGROUND_COLOR, MainWindow
+from .main_window import MainWindow
 from .sidebar import Sidebar
+from .theme import BACKGROUND_COLOR
 
 
 # Holding Q / E keeps rotating: first repeat after this delay, then one
@@ -65,9 +66,9 @@ _MOVE_KEYS = {
     pygame.K_LEFT: (0, -1),
 }
 
-# Room shown when the application starts: <project>/files/sala_simples.dxf.
+# Room shown when the application starts: <project>/files/sala_complexa.dxf.
 DEFAULT_ROOM_PATH = (
-    Path(__file__).resolve().parents[2] / "files" / "sala_simples.dxf"
+    Path(__file__).resolve().parents[2] / "files" / "sala_complexa.dxf"
 )
 
 
@@ -150,6 +151,14 @@ def _mouse_look(walker: FirstPersonCamera, anchor: Tuple[int, int]) -> None:
         pygame.mouse.set_pos(anchor)
 
 
+def _set_fullscreen(window: MainWindow, on: bool) -> None:
+    """First person: only the 3D view, on the whole screen, or back to the
+    window. The interface surface follows the new size by itself."""
+    if window.fullscreen != on:
+        window.fullscreen = on
+        pygame.display.toggle_fullscreen()
+
+
 def _light_at(
     pos: Tuple[int, int],
     area: pygame.Rect,
@@ -187,7 +196,7 @@ def run() -> None:
 
     Controls: left drag pans, right drag orbits, the mouse wheel zooms and
     ``R`` resets the view. The "Abrir projeto" button opens a file dialog
-    to load another DXF; the "Sair" button (or closing the window) quits.
+    to load another DXF; closing the window quits.
 
     Furniture: drag a card from the sidebar into the room to place a piece;
     click a piece to select it and drag it to move it; ``Q`` / ``E``
@@ -209,6 +218,10 @@ def run() -> None:
 
     The render pipeline runs every frame; until the PBR pass exists its
     image is one G-buffer attachment, and ``G`` shows the next one.
+    ``F`` (or its button) shows only the view, on the whole screen, until
+    ``Esc`` is pressed.
+
+    ``Tab`` (or its button in the header) hides / shows the side panel.
     """
     pygame.init()
     try:
@@ -265,11 +278,13 @@ def run() -> None:
         # In first person: True while the mouse is captured (moving it looks
         # around), False after Esc (the cursor is free to click buttons).
         mouse_locked = False
+        # Where the captured mouse is kept: the centre of the 3D view.
+        mouse_anchor = None
 
         # --- Main loop: handle events, then redraw ------------------------
         while running:
             # Recomputed every frame because the window can be resized.
-            layout = window.layout(screen.get_size())
+            layout = window.layout(screen.get_size(), first_person)
             for event in pygame.event.get():
                 # Window resized (different events depending on the platform
                 # and Pygame version, so all of them are handled): the
@@ -283,11 +298,17 @@ def run() -> None:
                 ):
                     if screen.get_size() != _window_size():
                         screen = pygame.Surface(_window_size(), pygame.SRCALPHA)
-                    layout = window.layout(screen.get_size())
+                    layout = window.layout(screen.get_size(), first_person)
 
-                # Quit: window close button (the "Sair" button is below).
+                # Quit: window close button.
                 elif event.type == pygame.QUIT:
                     running = False
+
+                # Tab: hide / show the side panel (not Alt+Tab).
+                elif event.type == pygame.KEYDOWN and event.key == pygame.K_TAB:
+                    if not event.mod & pygame.KMOD_ALT and not window.fullscreen:
+                        window.toggle_sidebar(screen.get_size())
+                        layout = window.layout(screen.get_size(), first_person)
 
                 # R: put the camera back in its initial position.
                 elif event.type == pygame.KEYDOWN and event.key == pygame.K_r:
@@ -301,9 +322,22 @@ def run() -> None:
                     and event.key == pygame.K_ESCAPE
                     and first_person
                 ):
-                    if mouse_locked:
+                    if window.fullscreen:  # first leave the full screen
+                        _set_fullscreen(window, False)
+                    elif mouse_locked:
                         mouse_locked = False
                         _lock_mouse(False, layout.room_area.center)
+
+                # F in first person: full screen, with the mouse captured.
+                elif (
+                    event.type == pygame.KEYDOWN
+                    and event.key == pygame.K_f
+                    and first_person
+                ):
+                    _set_fullscreen(window, not window.fullscreen)
+                    mouse_locked = True
+                    layout = window.layout(_window_size(), first_person)
+                    _lock_mouse(True, layout.room_area.center)
 
                 # G in first person: show the next G-buffer attachment
                 # (albedo, normal, position, depth, material).
@@ -388,19 +422,24 @@ def run() -> None:
                 ):
                     pass
 
-                # Left click: warnings box, buttons, or start panning.
+                # Left click: message boxes, buttons, or start panning.
                 elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                     if window.warning_rect and window.warning_rect.collidepoint(
                         event.pos
                     ):
                         show_warnings = False  # clicking the box closes it
                         continue
-                    if layout.exit_button.collidepoint(event.pos):  # "Sair"
-                        running = False
-                        break
+                    if window.error_rect and window.error_rect.collidepoint(event.pos):
+                        error_message = None
+                        continue
+                    if layout.sidebar_button.collidepoint(event.pos):
+                        window.toggle_sidebar(screen.get_size())
+                        layout = window.layout(screen.get_size(), first_person)
+                        continue
                     if room is not None and layout.view_button.collidepoint(event.pos):
                         # "Primeira pessoa" / "Voltar": switch views.
                         first_person = not first_person
+                        layout = window.layout(screen.get_size(), first_person)
                         editor.cancel_drag()
                         drag_mode = None
                         rotate_hold = None
@@ -410,6 +449,12 @@ def run() -> None:
                         # and given back on leaving it.
                         mouse_locked = first_person
                         _lock_mouse(mouse_locked, layout.room_area.center)
+                        continue
+                    if layout.fullscreen_button.collidepoint(event.pos):
+                        _set_fullscreen(window, True)
+                        mouse_locked = True
+                        layout = window.layout(_window_size(), first_person)
+                        _lock_mouse(True, layout.room_area.center)
                         continue
                     if first_person:
                         # A pipeline row switches that pass on / off, "-" / "+"
@@ -533,7 +578,10 @@ def run() -> None:
                 # Wheel: ``event.y`` is +1 per notch up (zoom in), -1 down.
                 elif event.type == pygame.MOUSEWHEEL:
                     if first_person:
-                        pass
+                        if not mouse_locked and layout.sidebar.collidepoint(
+                            pygame.mouse.get_pos()
+                        ):
+                            window.pipeline_panel.scroll_by(event.y)
                     elif layout.sidebar.collidepoint(pygame.mouse.get_pos()):
                         window.sidebar.scroll_by(event.y)  # scroll the catalogue
                     else:
@@ -542,7 +590,13 @@ def run() -> None:
             # Captured mouse: look around by as much as it moved, and keep
             # it pinned on the centre of the view.
             if mouse_locked and pygame.key.get_focused():
-                _mouse_look(walker, layout.room_area.center)
+                if mouse_anchor == layout.room_area.center:
+                    _mouse_look(walker, mouse_anchor)
+                else:
+                    # Just captured, or the view changed size: moving the
+                    # mouse to the new centre must not turn the camera.
+                    mouse_anchor = layout.room_area.center
+                    pygame.mouse.set_pos(mouse_anchor)
 
             # Q / E held down: one more step each time the interval passes.
             if rotate_hold is not None:

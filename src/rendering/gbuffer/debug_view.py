@@ -31,7 +31,7 @@ MODES: List[str] = ["Albedo", "Normal", "Posição", "Profundidade", "Material"]
 DEPTH_RANGE_M = 12.0  # depth view: metres from white (eye) to black
 # Same colour as the 3D view's background (ui.gl_view.VIEW_BACKGROUND),
 # as 0-255 sRGB; turned into linear for the shader.
-BACKGROUND = (33, 38, 48)
+BACKGROUND = (45, 41, 37)
 
 
 def _srgb_to_linear(rgb: Tuple[int, int, int]) -> Tuple[float, float, float]:

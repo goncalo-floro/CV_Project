@@ -19,8 +19,8 @@ Design (see docs/sombras/integracao.md):
     because culling front faces would delete them from the shadow map;
   - the room is built from the ``RoomPlan``: outer walls, interior walls,
     the holes of doors and windows (light goes through them), window glass
-    (drawn, but casts no shadow), the doors (:class:`_DoorBuilder`) and,
-    optionally, the ceiling;
+    (drawn, but casts no shadow), the doors (:class:`_DoorBuilder`), the
+    ground around the house and, optionally, the ceiling;
   - every room object carries a PBR :class:`Material` (metallic,
     roughness) for the G-buffer; its colour stays in the per-vertex
     ``colors``. Window glass has :data:`GLASS_MATERIAL` (alphaMode BLEND):
@@ -61,6 +61,9 @@ DOOR_LEAF_THICKNESS = 0.04
 DOOR_FRAME_LINING = 0.03  # how far a frame goes into the opening
 DOOR_FRAME_RELIEF = 0.015  # how far it sticks out of both wall faces
 FLOOR_THICKNESS = 0.05  # the floor is a thin closed slab under z = 0
+GROUND_COLOR = (0.17, 0.25, 0.09)  # grass
+GROUND_Z = -FLOOR_THICKNESS  # the ground outside, one small step down
+GROUND_MARGIN = 150.0  # how far it goes (the camera sees 200 m)
 # Room surfaces are dielectric (not metal) and fairly matte.
 ROOM_ROUGHNESS = 0.85
 # Window glass: a dielectric, smooth and mostly see-through (alpha = how
@@ -156,6 +159,9 @@ class SceneObject:
     # Furniture only: the catalogue model (scene.catalog.FurnitureModel) it
     # is a copy of, for its full-detail meshes (GpuScene.detailed_parts).
     catalog_model: Optional[object] = None
+    # False: opaque, but left out of the shadow maps (the ground outside,
+    # which has nothing below it to shade).
+    blocks_light: bool = True
 
     @property
     def positions(self) -> moderngl.Buffer:
@@ -173,7 +179,7 @@ class SceneObject:
 
     @property
     def casts_shadow(self) -> bool:
-        return self.mesh.shadow_indices is not None
+        return self.blocks_light and self.mesh.shadow_indices is not None
 
 
 class GpuScene:
@@ -536,7 +542,7 @@ class QuadBuilder:
 
 
 def _room_objects(ctx: moderngl.Context, room, ceiling: bool) -> List[SceneObject]:
-    """Floor (and ceiling) slabs, one object per wall and the window glass.
+    """Ground, floor (and ceiling) slabs, one object per wall and the window glass.
 
     Each wall is split into closed blocks around its doors and windows, so
     light goes through the holes and every block stays a closed solid.
@@ -547,8 +553,17 @@ def _room_objects(ctx: moderngl.Context, room, ceiling: bool) -> List[SceneObjec
     normals = room.interior_normals
     height = room.wall_height
 
+    (gx0, gy0), (gx1, gy1) = outer.min(axis=0) - GROUND_MARGIN, outer.max(axis=0) + GROUND_MARGIN
+    ground = QuadBuilder()
+    ground.quad([(gx0, gy0, GROUND_Z), (gx1, gy0, GROUND_Z), (gx1, gy1, GROUND_Z), (gx0, gy1, GROUND_Z)], (0, 0, 1))
+    objects.append(
+        SceneObject(
+            "ground", ground.upload(ctx, GROUND_COLOR), glm.mat4(1.0),
+            material=_room_material("ground"), blocks_light=False,
+        )
+    )
     # Both slabs follow the walls: in a house that is not a rectangle they
-    # must not stick out of the house.
+    # must not stick out into the garden.
     floor = QuadBuilder()
     floor.prism(outer, -FLOOR_THICKNESS, 0.0)
     objects.append(

@@ -43,6 +43,9 @@ if TYPE_CHECKING:
 # Overlaps smaller than this (1 mm) are ignored, so flush contact is valid.
 _CONTACT_GAP = 0.001
 PLAYER_RADIUS = 0.25  # metres: the person's body on the floor
+# In a narrow doorway the person turns sideways to leave this much room on
+# each side, so that every door can be crossed.
+_DOORWAY_MARGIN = 0.1
 _SPAWN_SEARCH_STEP = 0.1  # grid used to look for a free spot for the person
 _Polygon = np.ndarray  # (K, 2) convex or simple polygon, metres
 
@@ -210,8 +213,9 @@ class FurnitureLayout:
         for a, b in zip(self._outline, np.roll(self._outline, -1, axis=0)):
             if _point_segment_distance(point, a, b) < radius:
                 return False
+        body = self._doorway_radius(point, radius)
         for piece in self._partition_solids:
-            if _point_polygon_distance(point, piece) < radius:
+            if _point_polygon_distance(point, piece) < body:
                 return False
         for light in self.lights:  # the foot of a floor lamp
             foot = light.foot()
@@ -220,6 +224,19 @@ class FurnitureLayout:
         return all(
             _point_box_distance(point, item) >= radius for item in self.items
         )
+
+    def _doorway_radius(self, point: np.ndarray, radius: float) -> float:
+        """``radius``, or less if ``point`` is in the doorway of a narrow
+        interior door (e.g. the 50 cm ones of toilet cubicles)."""
+        for wall in self.room.interior_walls:
+            offset = point - np.array(wall.start)
+            if abs(offset @ np.array(wall.normal)) > wall.thickness / 2 + radius:
+                continue
+            along = offset @ np.array(wall.direction)
+            for door in wall.doors:
+                if door.start < along < door.end:
+                    return min(radius, max(0.0, door.width / 2 - _DOORWAY_MARGIN))
+        return radius
 
     def add(self, item: PlacedFurniture) -> None:
         self.items.append(item)

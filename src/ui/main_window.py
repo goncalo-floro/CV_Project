@@ -319,7 +319,7 @@ class MainWindow:
         if room is None or sun is None:
             pass
         elif first_person is None:
-            self.sun_gizmo.draw(screen, area, camera, room, sun)
+            self.sun_gizmo.draw(screen, area, camera, room, sun, theme.font("small"))
         else:
             self.sun_panel.draw(screen, area, sun, daylight, room, first_person.player)
 

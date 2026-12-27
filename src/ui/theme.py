@@ -315,6 +315,13 @@ def icon(name: str, size: int, color: Color) -> pygame.Surface:
         for index in range(8):
             x, y = cos(index * pi / 4), sin(index * pi / 4)
             line((12 + 8 * x, 12 + 8 * y), (12 + 10 * x, 12 + 10 * y))
+    elif name == "sun":  # over the horizon, unlike the lamp of "lux"
+        line((3, 19), (21, 19))
+        line(*((12 + 5 * cos(k * pi / 8), 19 - 5 * sin(k * pi / 8)) for k in range(9)))
+        for index in range(5):
+            x, y = cos(index * pi / 4), -sin(index * pi / 4)
+            if y < -0.1:
+                line((12 + 8 * x, 19 + 8 * y), (12 + 11 * x, 19 + 11 * y))
     elif name == "person":
         circle(12, 7, 4.5)
         line((4, 21), (5, 17), (8, 15), (16, 15), (19, 17), (20, 21))

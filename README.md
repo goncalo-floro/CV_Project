@@ -75,7 +75,8 @@ CV_Project/
 │       ├── main_window.py      # Janela e controlos
 │       ├── pipeline_panel.py   # Painel com as fases da pipeline
 │       ├── room_view.py        # Geometria da sala (faces, aberturas) e seleção com o rato
-│       └── sidebar.py          # Barra lateral com o catálogo
+│       ├── sidebar.py          # Barra lateral com o catálogo
+│       └── theme.py            # Aspeto da interface: cores, fontes, escala, botões e ícones
 ├── requirements.txt
 ├── CREDITS.md      # Autores e licenças dos modelos/texturas externos
 └── README.md
@@ -154,6 +155,7 @@ A barra lateral mostra os objetos de [models/catalog.json](models/catalog.json).
 | Apagar | `Delete`, ou o botão "Apagar" |
 | Desselecionar | Clicar num sítio vazio |
 | Cortar paredes | `C` alterna as paredes viradas para a câmara entre 0.30 m e a altura total |
+| Esconder / mostrar a barra lateral | `Tab`, ou o botão ao lado de "Sair" (começa escondida em janelas estreitas) |
 | Mapa de lux | Botão "Mapa de lux" ou `L` (ver [Mapa de lux](#mapa-de-lux)) |
 
 Cada móvel tem uma **caixa de colisão**: a caixa envolvente do modelo, rodada
@@ -181,6 +183,7 @@ O botão **Primeira pessoa** põe-nos nessa posição, à altura dos olhos
 | Soltar o rato | `Esc` (para usar os botões e o painel da pipeline) |
 | Prender o rato outra vez | Clicar na vista |
 | Ligar / desligar uma luz | Clicar nela (com o rato preso, a mira do centro) |
+| Esconder / mostrar o painel da pipeline | `Tab`; se não couber na janela, a roda do rato percorre-o |
 | Mudar a vista do G-buffer | `G` (Albedo → Normal → Posição → Profundidade → Material) |
 
 O corpo é um círculo de 25 cm de raio: não atravessa paredes nem móveis e

@@ -20,6 +20,9 @@ from typing import Tuple
 TWILIGHT_DEG = -6.0  # below this the sky no longer lights anything (civil twilight)
 INCLINATION_LIMITS = (5.0, 90.0)
 SUNRISE_HOUR, SUNSET_HOUR = 6, 18
+# A quarter of an hour: daylight fades so fast at sunset that whole hours
+# would jump over it. (Also exact in binary, so the steps never drift.)
+HOUR_STEP = 0.25
 
 Vec3 = Tuple[float, float, float]
 
@@ -29,18 +32,25 @@ class SunSettings:
     """What the user chooses.
 
     Attributes:
-        hour: Solar time, 0 to 23 (first person, Q / E).
+        hour: Solar time, 0 to 24 (18.25 = 18:15; first person, Q / E).
         side: Where the noon sun is, seen from the house: angle on the plan
             in radians, counter-clockwise from +X (like the player's yaw).
         inclination_deg: Height of the noon sun above the horizon.
     """
 
-    hour: int = 12
+    hour: float = 12.0
     side: float = radians(-90)  # the bottom of the plan
     inclination_deg: float = 50.0
 
-    def step_hour(self, step: int) -> None:
-        self.hour = (self.hour + step) % 24
+    def step_hour(self, steps: int) -> None:
+        """Move ``steps`` quarters of an hour, going around at midnight."""
+        self.hour = (self.hour + steps * HOUR_STEP) % 24
+
+    @property
+    def clock(self) -> str:
+        """The hour as written on a digital clock, e.g. ``"18:15"``."""
+        minutes = round(self.hour * 60)
+        return "{:02d}:{:02d}".format(minutes // 60 % 24, minutes % 60)
 
     def set_inclination(self, value: float) -> None:
         low, high = INCLINATION_LIMITS

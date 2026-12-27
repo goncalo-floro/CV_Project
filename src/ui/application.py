@@ -48,8 +48,9 @@ from .sidebar import Sidebar
 from .theme import BACKGROUND_COLOR
 
 
-# Holding Q / E keeps rotating: first repeat after this delay, then one
-# 15-degree step every interval (milliseconds).
+# Holding Q / E keeps rotating (or, in first person, moving the sun): first
+# repeat after this delay, then one step (15 degrees or 15 minutes) every
+# interval (milliseconds).
 ROTATE_REPEAT_DELAY = 350
 ROTATE_REPEAT_INTERVAL = 80
 _ROTATE_KEYS = {pygame.K_q: -1, pygame.K_e: 1}
@@ -210,7 +211,7 @@ def run() -> None:
     the arrow keys walk (Shift runs) and the mouse is captured: moving it
     looks around. ``Esc`` frees the mouse (to use the buttons and the
     pipeline panel); clicking the view captures it again. ``Q`` / ``E``
-    move the sun one hour back / forward (see ``ui.sun_panel``).
+    move the sun 15 minutes back / forward (see ``ui.sun_panel``).
 
     Sun ("Sol" button or ``S`` in the editor): shows its path over the
     house; drag the sun to change how high it gets and the ball on the
@@ -348,13 +349,24 @@ def run() -> None:
                 ):
                     pipeline.cycle_debug_mode()
 
-                # Q / E in first person: one hour back / forward.
+                # Q / E released: stop repeating (in the editor and in first person).
+                elif event.type == pygame.KEYUP and event.key in _ROTATE_KEYS:
+                    if rotate_hold and rotate_hold[0] == _ROTATE_KEYS[event.key]:
+                        rotate_hold = None
+
+                # Q / E in first person: 15 minutes back / forward, and keep
+                # going while the key is held (see below).
                 elif (
                     event.type == pygame.KEYDOWN
                     and event.key in _ROTATE_KEYS
                     and first_person
                 ):
-                    sun.step_hour(_ROTATE_KEYS[event.key])
+                    direction = _ROTATE_KEYS[event.key]
+                    sun.step_hour(direction)
+                    rotate_hold = (
+                        direction,
+                        pygame.time.get_ticks() + ROTATE_REPEAT_DELAY,
+                    )
 
                 # The keys below only edit furniture: not in first person
                 # (WASD / arrows are read every frame instead, see below).
@@ -384,9 +396,6 @@ def run() -> None:
                         direction,
                         pygame.time.get_ticks() + ROTATE_REPEAT_DELAY,
                     )
-                elif event.type == pygame.KEYUP and event.key in _ROTATE_KEYS:
-                    if rotate_hold and rotate_hold[0] == _ROTATE_KEYS[event.key]:
-                        rotate_hold = None
                 # The key release is not received if the window loses focus.
                 elif event.type == pygame.WINDOWFOCUSLOST:
                     rotate_hold = None
@@ -603,7 +612,10 @@ def run() -> None:
                 direction, next_repeat = rotate_hold
                 now = pygame.time.get_ticks()
                 if now >= next_repeat:
-                    editor.rotate(direction)
+                    if first_person:
+                        sun.step_hour(direction)
+                    else:
+                        editor.rotate(direction)
                     rotate_hold = (direction, now + ROTATE_REPEAT_INTERVAL)
 
             # First person: walk with the keys held now, for the time the

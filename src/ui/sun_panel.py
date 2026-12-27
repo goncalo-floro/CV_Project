@@ -14,15 +14,9 @@ from typing import TYPE_CHECKING, Any, List, Optional, Tuple
 import numpy as np
 import pygame
 
-from .lux_legend import (
-    BOX_COLOR,
-    BUTTON_COLOR,
-    PADDING,
-    SUBTITLE_COLOR,
-    TEXT_COLOR,
-    WARNING_COLOR,
-    lux_text,
-)
+from . import theme
+from .lux_legend import lux_text
+from .theme import px
 
 if TYPE_CHECKING:
     from src.room_input import RoomPlan
@@ -41,10 +35,6 @@ _DIAL_RADIUS = 38
 class SunPanel:
     """Draws the box."""
 
-    def __init__(self) -> None:
-        self.time_font = pygame.font.Font(None, 26)
-        self.body_font = pygame.font.Font(None, 18)
-
     def draw(
         self,
         screen: pygame.Surface,
@@ -57,20 +47,28 @@ class SunPanel:
         """Draw the box inside ``area`` (nothing if it does not fit).
 
         ``daylight`` is the frame's ``rendering.daylight.Daylight``."""
-        notes = self._notes(sun, daylight, room)
-        line_height = self.body_font.get_linesize() + 2
-        height = 2 * PADDING + 2 * _DIAL_RADIUS + 44 + line_height * len(notes)
-        box = pygame.Rect(area.right - 12 - _WIDTH, area.top + 12, _WIDTH, height)
-        if box.left < area.left or box.bottom > area.bottom:
+        dial, padding = px(_DIAL_RADIUS), px(10)
+        width = min(px(_WIDTH), area.width - 2 * px(12))
+        notes = [
+            (line, color)
+            for text, color in self._notes(sun, daylight, room)
+            for line in theme.wrap(text, "small", width - 2 * padding)
+        ]
+        line_height = theme.font("small").get_linesize()
+        height = 2 * padding + 2 * dial + px(46) + line_height * len(notes)
+        box = pygame.Rect(area.right - px(12) - width, area.top + px(12), width, height)
+        if width < 4 * dial + px(50) or box.bottom > area.bottom:
             return
-        pygame.draw.rect(screen, BOX_COLOR, box, border_radius=8)
+        theme.box(screen, box, theme.OVERLAY_COLOR, 8)
 
-        left, centre_y = box.left + PADDING, box.top + PADDING + 8 + _DIAL_RADIUS
-        self._draw_clock(screen, (left + _DIAL_RADIUS + 10, centre_y), sun)
-        self._draw_plan(screen, (box.right - PADDING - _DIAL_RADIUS - 14, centre_y), sun, room, player)
-        top = centre_y + _DIAL_RADIUS + 34
+        centre_y = box.top + padding + px(8) + dial
+        self._draw_clock(screen, (box.left + padding + dial + px(10), centre_y), dial, sun)
+        self._draw_plan(
+            screen, (box.right - padding - dial - px(14), centre_y), dial, sun, room, player
+        )
+        top = box.bottom - padding - line_height * len(notes)
         for text, color in notes:
-            screen.blit(self.body_font.render(text, True, color), (left, top))
+            theme.text(screen, text, "small", color, topleft=(box.left + padding, top))
             top += line_height
 
     # --- Pieces --------------------------------------------------------------
@@ -78,21 +76,21 @@ class SunPanel:
     def _notes(self, sun, daylight, room) -> List[Tuple[str, Tuple[int, int, int]]]:
         altitude = sun.altitude_deg
         where = ", sol a {:.0f}° de altura".format(altitude) if altitude > 0 else ""
-        notes = [("{}{}".format(sun.sky_state.capitalize(), where), SUBTITLE_COLOR)]
-        if not room.openings:
-            notes.append(("Sala sem janelas: não entra sol", WARNING_COLOR))
+        notes = [("{}{}".format(sun.sky_state.capitalize(), where), theme.MUTED_COLOR)]
+        if not room.windows:
+            notes.append(("Sala sem janelas: não entra sol", theme.HIGHLIGHT_COLOR))
         elif daylight is not None:
             notes.append(
-                ("Luz natural média: ~{} lx".format(lux_text(daylight.indoor_lx)), SUBTITLE_COLOR)
+                ("Luz natural média: ~{} lx".format(lux_text(daylight.indoor_lx)), theme.MUTED_COLOR)
             )
-        notes.append(("Q / E: mudar a hora", SUBTITLE_COLOR))
+        notes.append(("Q / E: mudar a hora", theme.MUTED_COLOR))
         return notes
 
-    def _draw_clock(self, screen, centre: Tuple[int, int], sun: SunSettings) -> None:
+    def _draw_clock(self, screen, centre: Tuple[int, int], dial: int, sun: SunSettings) -> None:
         x, y = centre
         face = DAY_FACE_COLOR if sun.altitude_deg > 0 else NIGHT_FACE_COLOR
-        pygame.draw.circle(screen, face, centre, _DIAL_RADIUS)
-        pygame.draw.circle(screen, TEXT_COLOR, centre, _DIAL_RADIUS, 2)
+        pygame.draw.circle(screen, face, centre, dial)
+        pygame.draw.circle(screen, theme.TEXT_COLOR, centre, dial, 2)
 
         def tip(turns: float, length: float) -> Tuple[float, float]:
             """``turns`` of a full circle, clockwise from the top."""
@@ -100,21 +98,28 @@ class SunPanel:
             return (x + length * sin(angle), y - length * cos(angle))
 
         for mark in range(12):
-            inner = _DIAL_RADIUS - (9 if mark % 3 == 0 else 6)
-            pygame.draw.line(screen, TEXT_COLOR, tip(mark / 12, inner), tip(mark / 12, _DIAL_RADIUS - 3))
-        pygame.draw.line(screen, TEXT_COLOR, centre, tip(sun.hour / 12, _DIAL_RADIUS * 0.5), 4)
-        pygame.draw.line(screen, TEXT_COLOR, centre, tip(0, _DIAL_RADIUS * 0.72), 2)
-        pygame.draw.circle(screen, TEXT_COLOR, centre, 3)
-        label = self.time_font.render("{:02d}:00".format(sun.hour), True, TEXT_COLOR)
-        screen.blit(label, label.get_rect(midtop=(x, y + _DIAL_RADIUS + 7)))
+            inner = dial - px(9 if mark % 3 == 0 else 6)
+            pygame.draw.line(screen, theme.TEXT_COLOR, tip(mark / 12, inner), tip(mark / 12, dial - 3))
+        pygame.draw.line(screen, theme.TEXT_COLOR, centre, tip(sun.hour / 12, dial * 0.5), px(4))
+        pygame.draw.line(screen, theme.TEXT_COLOR, centre, tip(sun.hour % 1, dial * 0.72), px(2))
+        pygame.draw.circle(screen, theme.TEXT_COLOR, centre, px(3))
+        theme.text(
+            screen,
+            sun.clock,
+            "title",
+            theme.TEXT_COLOR,
+            midtop=(x, y + dial + px(5)),
+        )
 
-    def _draw_plan(self, screen, centre, sun: SunSettings, room: RoomPlan, player: Player) -> None:
+    def _draw_plan(
+        self, screen, centre, dial: int, sun: SunSettings, room: RoomPlan, player: Player
+    ) -> None:
         """The house from above (+Y up, as in the DXF) inside a compass."""
         x, y = centre
-        pygame.draw.circle(screen, BUTTON_COLOR, centre, _DIAL_RADIUS + 4, 1)
+        pygame.draw.circle(screen, theme.OFF_COLOR, centre, dial + px(4), 1)
         min_x, min_y, max_x, max_y = room.bounds
         middle = np.array(((min_x + max_x) / 2, (min_y + max_y) / 2))
-        scale = (_DIAL_RADIUS - 9) / (np.hypot(max_x - min_x, max_y - min_y) / 2)
+        scale = (dial - px(9)) / (np.hypot(max_x - min_x, max_y - min_y) / 2)
 
         def to_screen(point) -> Tuple[float, float]:
             dx, dy = (np.asarray(point) - middle) * scale
@@ -124,19 +129,19 @@ class SunPanel:
             length = max((dx * dx + dy * dy) ** 0.5, 1e-9)
             return (x + dx / length * distance, y - dy / length * distance)
 
-        pygame.draw.polygon(screen, SUBTITLE_COLOR, [to_screen(p) for p in room.vertices], 1)
+        pygame.draw.polygon(screen, theme.MUTED_COLOR, [to_screen(p) for p in room.vertices], 1)
         for window in room.windows:
             wall = room.walls[window.wall_index]
             ends = [to_screen(wall.point_at(s)) for s in (window.start, window.end)]
-            pygame.draw.line(screen, WINDOW_COLOR, *ends, 3)
+            pygame.draw.line(screen, WINDOW_COLOR, *ends, px(3))
         person = to_screen((player.x, player.y))
-        pygame.draw.circle(screen, PLAYER_COLOR, person, 3)
-        looking = (person[0] + 8 * cos(player.yaw), person[1] - 8 * sin(player.yaw))
+        pygame.draw.circle(screen, PLAYER_COLOR, person, px(3))
+        looking = (person[0] + px(8) * cos(player.yaw), person[1] - px(8) * sin(player.yaw))
         pygame.draw.line(screen, PLAYER_COLOR, person, looking)
 
         if sun.altitude_deg > 0:
             dx, dy, _ = sun.direction
             pygame.draw.line(
-                screen, SUN_COLOR, around(dx, dy, _DIAL_RADIUS), around(dx, dy, _DIAL_RADIUS - 12), 2
+                screen, SUN_COLOR, around(dx, dy, dial), around(dx, dy, dial - px(12)), 2
             )
-            pygame.draw.circle(screen, SUN_COLOR, around(dx, dy, _DIAL_RADIUS + 4), 6)
+            pygame.draw.circle(screen, SUN_COLOR, around(dx, dy, dial + px(4)), px(6))

@@ -61,6 +61,7 @@ CV_Project/
 │   │   ├── textures.py         # Texturas dos modelos na GPU (com cache)
 │   │   ├── photometry.py       # lm -> candela e lux de cada luz (partilhado)
 │   │   ├── luminaire_pass.py   # Modelos das luminárias no G-buffer
+│   │   ├── luminaire_casters.py# Sombra das luminárias ao sol
 │   │   ├── lux_map.py          # Fase "Lux map": iluminância no plano de trabalho
 │   │   ├── indirect_light.py   # Estimativa da luz refletida (lux)
 │   │   ├── daylight.py         # Sol e céu: lux, cor e exposição
@@ -187,7 +188,7 @@ O botão **Primeira pessoa** põe-nos nessa posição, à altura dos olhos
 | Olhar à volta | Mexer o rato (fica preso à janela) |
 | Soltar o rato | `Esc` (para usar os botões e o painel da pipeline) |
 | Prender o rato outra vez | Clicar na vista |
-| Mudar a hora do sol | `Q` / `E` (ver [Sol](#sol)) |
+| Mudar a hora do sol | `Q` / `E`: 15 minutos por toque, continua com a tecla carregada (ver [Sol](#sol)) |
 | Ligar / desligar uma luz | Clicar nela (com o rato preso, a mira do centro) |
 | Esconder / mostrar o painel da pipeline | `Tab`; se não couber na janela, a roda do rato percorre-o |
 | Ecrã inteiro, só com a vista | `F`, ou o botão no topo; `Esc` para sair |
@@ -220,7 +221,7 @@ No **editor**, o botão "Sol" (ou `S`) mostra o percurso do sol por cima da casa
 **sol** muda a inclinação (a altura ao meio-dia: baixo como no inverno, alto como no verão);
 arrastar a **bola branca** do anel muda a direção de onde vem.
 
-Na **primeira pessoa**, `Q` / `E` mudam a hora, e a caixa no canto mostra o relógio, a
+Na **primeira pessoa**, `Q` / `E` mudam a hora (de 15 em 15 minutos), e a caixa no canto mostra o relógio, a
 mini-planta com o lado do sol e a luz natural média (em ecrã inteiro a caixa esconde-se, mas
 as teclas continuam a funcionar). A luz entra pelas janelas, com sombras, e à noite ficam só
 as lâmpadas.
@@ -238,8 +239,9 @@ Cada uma tem um modelo 3D simples, feito no Blender para o projeto
 (`models/luminaires/`: o `.blend` e o `.glb` exportado, que é o que o programa lê). O
 modelo tem até três grupos: `head` (a origem é o ponto da luz), `base` (assenta no chão ou
 no móvel) e `pole` (de z = 0 a 1, esticado até à altura da luz). Os materiais emissivos
-brilham na cor da luz. Os modelos **não tapam a luz**: não entram nos shadow maps, por isso
-as sombras e o mapa de lux são iguais com e sem eles (também não fazem sombra). Sem ficheiro
+brilham na cor da luz. Os modelos **não tapam a luz das lâmpadas** (um candeeiro
+taparia a sua própria luz), por isso essas sombras e o mapa de lux são iguais com e sem
+eles. Só fazem sombra ao **sol**, ligados ou desligados. Sem ficheiro
 de modelo, a luz aparece no editor como um losango.
 
 | Ação | Como |

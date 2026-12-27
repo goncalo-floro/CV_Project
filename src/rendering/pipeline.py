@@ -70,6 +70,8 @@ class Frame:
     # The window's ModernGL context (``None`` when running without a window).
     context: Optional[moderngl.Context] = None
     lights: Sequence[Any] = ()
+    # Sun and sky (``rendering.daylight.Daylight``); ``None``: lamps only.
+    daylight: Optional[Any] = None
 
 
 @dataclass

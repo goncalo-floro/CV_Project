@@ -8,7 +8,7 @@ transparent surface (:meth:`MainWindow.draw`) that is laid over it.
 Layout of the window, from top to bottom:
 
 * header: title, name of the open file, "Abrir projeto", "Mapa de lux"
-  (editor only), "Primeira pessoa" (or "Voltar" in first-person mode) and
+  and "Sol" (editor only), "Primeira pessoa" (or "Voltar" in first-person mode) and
   "Sair" buttons;
 * panel: one line with the room summary and, below it, the 3D room view;
   on its right, the furniture sidebar (see ``sidebar``), or in first-person
@@ -32,17 +32,23 @@ from .gl_view import GLRenderer
 from .lux_legend import LuxLegend
 from .room_view import FurnitureView
 from .sidebar import Sidebar
+from .sun_gizmo import SunGizmo
+from .sun_panel import SunPanel
 
 
 # Works both as ``python src/main.py`` and as ``python -m src.main``.
 if __package__ and __package__.startswith("src."):
+    from ..rendering.daylight import Daylight
     from ..rendering.lux_map import LuxGrid, LuxMapPass
     from ..rendering.pipeline import RenderPipeline
     from ..room_input import RoomPlan
+    from ..scene.sun import SunSettings
 else:
+    from rendering.daylight import Daylight
     from rendering.lux_map import LuxGrid, LuxMapPass
     from rendering.pipeline import RenderPipeline
     from room_input import RoomPlan
+    from scene.sun import SunSettings
 
 
 # Colours as (red, green, blue), 0-255.
@@ -57,6 +63,8 @@ EXIT_COLOR = (150, 57, 62)
 EXIT_HOVER_COLOR = (185, 71, 77)
 LUX_ON_COLOR = (196, 120, 40)
 LUX_ON_HOVER_COLOR = (220, 140, 55)
+SUN_ON_COLOR = (178, 134, 30)
+SUN_ON_HOVER_COLOR = (200, 154, 45)
 ERROR_COLOR = (120, 45, 50)
 WARNING_COLOR = (112, 84, 28)
 # The window lists at most this many warnings; the console has them all.
@@ -75,6 +83,7 @@ class WindowLayout:
     room_area: pygame.Rect  # the 3D view inside the panel
     sidebar: pygame.Rect
     lux_button: pygame.Rect  # "Mapa de lux" (editor only)
+    sun_button: pygame.Rect  # "Sol" (editor only)
 
 
 class MainWindow:
@@ -93,6 +102,8 @@ class MainWindow:
         # Toggled with the "Mapa de lux" button or L.
         self.lux_map = False
         self.lux_legend = LuxLegend()
+        self.sun_panel = SunPanel()  # first person: clock and small plan
+        self.sun_gizmo = SunGizmo()  # editor: the sun's path ("Sol" button or S)
         # Clickable area of the warnings box, or None when it is not shown.
         self.warning_rect: Optional[pygame.Rect] = None
 
@@ -105,7 +116,8 @@ class MainWindow:
         exit_rect = pygame.Rect(max(16, width - 88), 16, 64, 32)
         view_rect = pygame.Rect(max(16, exit_rect.left - 142), 16, 130, 32)
         lux_rect = pygame.Rect(max(16, view_rect.left - 122), 16, 110, 32)
-        open_rect = pygame.Rect(max(16, lux_rect.left - 132), 16, 120, 32)
+        sun_rect = pygame.Rect(max(16, lux_rect.left - 72), 16, 60, 32)
+        open_rect = pygame.Rect(max(16, sun_rect.left - 132), 16, 120, 32)
         panel = pygame.Rect(
             24, 64, max(1, width - 48 - SIDEBAR_WIDTH - 12), max(1, height - 80)
         )
@@ -118,7 +130,7 @@ class MainWindow:
             max(0, panel.height - 62),
         )
         return WindowLayout(
-            open_rect, view_rect, exit_rect, panel, room_area, sidebar, lux_rect
+            open_rect, view_rect, exit_rect, panel, room_area, sidebar, lux_rect, sun_rect
         )
 
     def draw(
@@ -134,6 +146,8 @@ class MainWindow:
         pipeline: Optional[RenderPipeline] = None,
         mouse_locked: bool = False,
         lux: Optional[LuxGrid] = None,
+        sun: Optional[SunSettings] = None,
+        daylight: Optional[Daylight] = None,
     ) -> None:
         """Draw the 2D interface of one frame (everything but the 3D view,
         whose rectangle is left transparent; see :meth:`draw_view`).
@@ -154,6 +168,9 @@ class MainWindow:
             mouse_locked: In first person, whether the mouse is captured
                 (otherwise a hint says how to capture it again).
             lux: The lux map shown in the editor, or ``None``.
+            sun: The sun's settings (clock in first person, path in the
+                editor).
+            daylight: What that sun gives in this frame.
         """
         layout = self.layout(screen.get_size())
         # Header.
@@ -176,6 +193,14 @@ class MainWindow:
                 "Mapa de lux",
                 LUX_ON_COLOR if on else BUTTON_COLOR,
                 LUX_ON_HOVER_COLOR if on else BUTTON_HOVER_COLOR,
+            )
+            on = self.sun_gizmo.visible
+            self._draw_button(
+                screen,
+                layout.sun_button,
+                "Sol",
+                SUN_ON_COLOR if on else BUTTON_COLOR,
+                SUN_ON_HOVER_COLOR if on else BUTTON_HOVER_COLOR,
             )
         if room is not None:
             self._draw_button(
@@ -211,7 +236,7 @@ class MainWindow:
             controls = (
                 "WASD / setas: andar   Shift: correr   Rato: olhar   "
                 "Esc: soltar o rato   Clique na vista: prender o rato   "
-                "G: vista G-buffer"
+                "Q/E: hora   G: vista G-buffer"
             )
         else:
             self.sidebar.draw(
@@ -219,7 +244,7 @@ class MainWindow:
             )
             controls = (
                 "Direito: orbitar   Roda: zoom   R: repor vista   "
-                "C: paredes   L: mapa de lux   Q/E: rodar   Delete: apagar"
+                "C: paredes   L: mapa de lux   S: sol   Q/E: rodar   Delete: apagar"
             )
         screen.blit(
             self.small_font.render(controls, True, SUBTITLE_COLOR),
@@ -230,6 +255,16 @@ class MainWindow:
             self.lux_legend.draw(screen, layout.room_area, lux)
         else:
             self.lux_legend.hide()
+        if room is None or sun is None:
+            pass
+        elif first_person is None:
+            self.sun_gizmo.draw(
+                screen, layout.room_area, camera, room, sun, self.body_font
+            )
+        else:
+            self.sun_panel.draw(
+                screen, layout.room_area, sun, daylight, room, first_person.player
+            )
 
         # Message boxes are stacked upwards from the bottom of the window:
         # the error box first, then the warnings box just above it.
@@ -286,6 +321,7 @@ class MainWindow:
                 editor.player_view(),
                 editor.light_views(),
                 lux,
+                self.sun_gizmo.fit_points(room) if self.sun_gizmo.visible else (),
             )
 
     def _draw_hint(self, screen: pygame.Surface, area: pygame.Rect, text: str) -> None:

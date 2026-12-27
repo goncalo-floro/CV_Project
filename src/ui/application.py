@@ -20,19 +20,23 @@ import pygame
 # (``room_input`` is a top-level package) and as ``python -m src.main``
 # (everything lives inside the ``src`` package).
 if __package__ and __package__.startswith("src."):
+    from ..rendering.daylight import daylight_for
     from ..rendering.lux_map import PLANE_LIMITS, lux_pass_of, update_lux
     from ..rendering.pipeline import Frame, RenderPipeline
     from ..rendering.scene_lights import shadow_lights
     from ..room_input import RoomInputError, RoomPlan, load_dxf
     from ..scene.catalog import CatalogError, load_catalog
     from ..scene.luminaires import load_light_presets
+    from ..scene.sun import SunSettings
 else:
+    from rendering.daylight import daylight_for
     from rendering.lux_map import PLANE_LIMITS, lux_pass_of, update_lux
     from rendering.pipeline import Frame, RenderPipeline
     from rendering.scene_lights import shadow_lights
     from room_input import RoomInputError, RoomPlan, load_dxf
     from scene.catalog import CatalogError, load_catalog
     from scene.luminaires import load_light_presets
+    from scene.sun import SunSettings
 
 from .camera import OrbitCamera
 from .file_dialog import FileDialogError, choose_dxf_file
@@ -180,7 +184,13 @@ def run() -> None:
     First person ("Primeira pessoa" button, "Voltar" to come back): WASD or
     the arrow keys walk (Shift runs) and the mouse is captured: moving it
     looks around. ``Esc`` frees the mouse (to use the buttons and the
-    pipeline panel); clicking the view captures it again.
+    pipeline panel); clicking the view captures it again. ``Q`` / ``E``
+    move the sun one hour back / forward (see ``ui.sun_panel``).
+
+    Sun ("Sol" button or ``S`` in the editor): shows its path over the
+    house; drag the sun to change how high it gets and the ball on the
+    ring to change the side it comes from.
+
     The render pipeline runs every frame; until the PBR pass exists its
     image is one G-buffer attachment, and ``G`` shows the next one.
     """
@@ -195,6 +205,7 @@ def run() -> None:
         editor = FurnitureEditor()
         walker = FirstPersonCamera()
         pipeline = RenderPipeline()
+        sun = SunSettings()  # hour, side and inclination
         clock = pygame.time.Clock()
 
         # --- Application state -------------------------------------------
@@ -229,7 +240,7 @@ def run() -> None:
 
         running = True
         # "pan" while the left button pans, "furniture" while it drags a
-        # piece, "orbit" while the right one is held, None otherwise.
+        # piece, "sun" while it drags a handle of the sun, "orbit" while the right one is held, None otherwise.
         drag_mode = None
         # While Q or E is held: (direction, time of the next repeat in ms).
         rotate_hold = None
@@ -287,6 +298,14 @@ def run() -> None:
                 ):
                     pipeline.cycle_debug_mode()
 
+                # Q / E in first person: one hour back / forward.
+                elif (
+                    event.type == pygame.KEYDOWN
+                    and event.key in _ROTATE_KEYS
+                    and first_person
+                ):
+                    sun.step_hour(_ROTATE_KEYS[event.key])
+
                 # The keys below only edit furniture: not in first person
                 # (WASD / arrows are read every frame instead, see below).
                 elif event.type in (pygame.KEYDOWN, pygame.KEYUP) and first_person:
@@ -300,6 +319,11 @@ def run() -> None:
                 elif event.type == pygame.KEYDOWN and event.key == pygame.K_l:
                     if room is not None:
                         window.lux_map = not window.lux_map
+
+                # S: the sun's path.
+                elif event.type == pygame.KEYDOWN and event.key == pygame.K_s:
+                    if room is not None:
+                        window.sun_gizmo.visible = not window.sun_gizmo.visible
 
                 # Q / E: rotate the selected (or dragged) piece, and keep
                 # rotating while the key is held (see below); Delete: remove it.
@@ -374,6 +398,9 @@ def run() -> None:
                     if room is not None and layout.lux_button.collidepoint(event.pos):
                         window.lux_map = not window.lux_map  # "Mapa de lux"
                         continue
+                    if room is not None and layout.sun_button.collidepoint(event.pos):
+                        window.sun_gizmo.visible = not window.sun_gizmo.visible  # "Sol"
+                        continue
                     plane_step = window.lux_legend.button_at(event.pos)
                     if plane_step:  # - / + of the legend
                         _move_work_plane(pipeline, plane_step)
@@ -420,6 +447,12 @@ def run() -> None:
                     elif (
                         room is not None
                         and layout.room_area.collidepoint(event.pos)
+                        and window.sun_gizmo.press(event.pos, camera, room, sun)
+                    ):
+                        drag_mode = "sun"
+                    elif (
+                        room is not None
+                        and layout.room_area.collidepoint(event.pos)
                         and editor.press(event.pos, camera)
                     ):
                         drag_mode = "furniture"  # clicked a piece: move it
@@ -441,6 +474,7 @@ def run() -> None:
                     # Releasing the right button does not drop a dragged piece.
                     if drag_mode == "furniture" and event.button == 1:
                         editor.release()
+                    window.sun_gizmo.release()
                     if drag_mode != "furniture" or event.button == 1:
                         drag_mode = None
 
@@ -449,6 +483,8 @@ def run() -> None:
                 elif event.type == pygame.MOUSEMOTION and drag_mode:
                     if drag_mode == "furniture":
                         editor.move(event.pos, layout.room_area, camera)
+                    elif drag_mode == "sun":
+                        window.sun_gizmo.move(event.pos, camera, room, sun)
                     elif drag_mode == "orbit":
                         camera.orbit(*event.rel)
                     else:
@@ -480,6 +516,7 @@ def run() -> None:
             # last frame took (capped, so a slow frame is not a big jump),
             # then run the render pipeline.
             image = None  # the pipeline's output, when it gives one
+            daylight = None
             if first_person and room is not None and editor.layout is not None:
                 pressed = pygame.key.get_pressed()
                 forward = right = 0
@@ -496,6 +533,7 @@ def run() -> None:
                     running_key,
                     editor.layout,
                 )
+                daylight = daylight_for(sun, room)
                 image = pipeline.run(
                     Frame(
                         room,
@@ -504,6 +542,7 @@ def run() -> None:
                         layout.room_area.size,
                         context,
                         shadow_lights(editor.layout.lights, room),
+                        daylight,
                     )
                 )
                 if not isinstance(image, moderngl.Texture):
@@ -555,6 +594,8 @@ def run() -> None:
                 pipeline,
                 mouse_locked,
                 lux,
+                sun,
+                daylight,
             )
             renderer.draw_overlay(screen)
             pygame.display.flip()  # show the finished frame

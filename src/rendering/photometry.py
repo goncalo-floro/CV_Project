@@ -119,6 +119,16 @@ float direct_illuminance(int i, vec3 P, vec3 N) {
     E *= smoothstep(u_cos_outer[i], u_cos_inner[i], dot(-L, u_dir[i]));
     return E * spot_visibility(u_slot[i], P, N);
 }
+
+uniform vec3 u_sun_dir;   // towards the sun
+uniform float u_sun_lx;   // on a surface facing it; 0 = no sun
+uniform vec3 u_sun_rgb;
+
+// The sun has no distance: E = E_sun cos(a) * visibility (lux).
+float sun_illuminance(vec3 P, vec3 N) {
+    float E = u_sun_lx * max(dot(N, u_sun_dir), 0.0);
+    return E > 0.0 ? E * sun_visibility(P, N, u_sun_dir) : 0.0;
+}
 """
 
 
@@ -173,6 +183,15 @@ def set_light_uniforms(program: Any, lights: Sequence[Any], system: Optional[Any
         values = [row[column] for row in rows]
         values += [values[-1]] * (uniform.array_length - len(values))
         uniform.value = values
+
+
+def set_sun_uniforms(program: Any, sun: Optional[Any]) -> None:
+    """The uniforms of ``sun_illuminance`` (``None``: no direct sun)."""
+    _set(program, "u_sun_lx", float(sun.illuminance_lx) if sun is not None else 0.0)
+    if sun is not None:
+        direction = np.asarray(tuple(sun.direction), dtype=np.float64)
+        _set(program, "u_sun_dir", tuple(-direction / np.linalg.norm(direction)))
+        _set(program, "u_sun_rgb", light_rgb(sun.kelvin))
 
 
 def _set(program: Any, name: str, value: Any) -> None:

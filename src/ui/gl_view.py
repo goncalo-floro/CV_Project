@@ -351,6 +351,7 @@ class GLRenderer:
         player: Optional[PlayerView] = None,
         lights: Sequence[LightView] = (),
         lux: Optional[LuxMapPass] = None,
+        extra_fit: Sequence[Tuple[float, float, float]] = (),
     ) -> None:
         """The editor's view: orthographic, orbiting around the room.
 
@@ -358,7 +359,8 @@ class GLRenderer:
         ``cut_walls`` the walls facing the camera (and the interior walls)
         are drawn :data:`room_view.CUT_WALL_HEIGHT` tall; ``player`` is the
         person's circle on the floor; ``lights`` are the lights' markers;
-        ``lux`` colours the surfaces by their lux.
+        ``lux`` colours the surfaces by their lux; ``extra_fit`` are more
+        points to keep in view (the sun's path).
         """
         if room.wall_height <= 0 or area.width <= 0 or area.height <= 0:
             return
@@ -370,7 +372,7 @@ class GLRenderer:
         (min_x, min_y), (max_x, max_y) = outer.min(axis=0), outer.max(axis=0)
         target = ((min_x + max_x) / 2, (min_y + max_y) / 2, room.wall_height / 2)
         fit_points = geometry.scene.points[: geometry.fit_count]
-        if not camera.fit(fit_points, target, area):
+        if not camera.fit([*fit_points, *extra_fit], target, area):
             return
         view, projection = camera.gl_matrices()
         view_projection = projection @ view

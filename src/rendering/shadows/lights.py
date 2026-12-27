@@ -164,3 +164,49 @@ def atlas_viewport(face: int, face_size: int) -> Tuple[int, int, int, int]:
     """The tile of ``face`` in the 3x2 atlas, as (x, y, width, height)."""
     column, row = face % 3, face // 3
     return (column * face_size, row * face_size, face_size, face_size)
+
+
+# --- Sun --------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SunLight:
+    """Parallel light from very far away.
+
+    Attributes:
+        direction: Where the light goes (from the sun to the house).
+        center: Centre of the sphere the shadow map must cover, in metres.
+        radius: Radius of that sphere, in metres.
+        illuminance_lx: Lux on a surface facing the sun. There is no flux nor
+            distance: the sun is equally strong everywhere in the house.
+        kelvin: Colour temperature.
+    """
+
+    direction: glm.vec3
+    center: glm.vec3
+    radius: float
+    illuminance_lx: float = 100_000.0
+    kelvin: float = 5500.0
+
+    def __post_init__(self) -> None:
+        if glm.length(glm.vec3(self.direction)) < 1e-6:
+            raise ValueError("SunLight.direction must not be zero")
+        if self.radius <= 0:
+            raise ValueError("SunLight.radius must be positive")
+
+
+def sun_view_projection(light: SunLight) -> glm.mat4:
+    """World -> clip: a box around the sphere, seen along the sun's rays."""
+    forward = glm.normalize(glm.vec3(light.direction))
+    up = WORLD_UP if abs(glm.dot(forward, WORLD_UP)) < PARALLEL_LIMIT else FALLBACK_UP
+    center, r = glm.vec3(light.center), light.radius
+    view = glm.lookAt(center - forward * r, center, up)
+    return glm.ortho(-r, r, -r, r, 0.0, 2.0 * r) * view
+
+
+def sun_texel_size(light: SunLight, resolution: int) -> float:
+    """The size of one texel in metres, the same at any distance.
+
+    ``spot_shadow`` in the shader multiplies it by ``clip.w``, which is the
+    distance in a perspective projection and 1 in an orthographic one."""
+    return 2.0 * light.radius / resolution

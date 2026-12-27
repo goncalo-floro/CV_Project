@@ -9,6 +9,7 @@ What it reads from the frame (see docs/sombras/integracao.md):
 
 * ``lights``: ``SpotLight`` / ``PointLight`` objects. Optional: while the
   scene has no luminaires the pass does nothing.
+* ``daylight``: optional; its ``sun`` gets a shadow map too.
 * the geometry, in one of two ways:
   - ``shadow_casters`` (+ optional ``casters_version``) when the caller
     has its own casters (the shadow sandbox);
@@ -78,8 +79,9 @@ class ShadowMapPass(RenderPass):
     def run(self, frame: Any, previous: Any) -> Any:
         ctx = self.ctx if self.ctx is not None else getattr(frame, "context", None)
         lights: Sequence[Any] = list(getattr(frame, "lights", None) or ())
-        if ctx is None or not lights:
-            return previous  # no window, or no luminaires yet: nothing to do
+        sun = getattr(getattr(frame, "daylight", None), "sun", None)
+        if ctx is None or (not lights and sun is None):
+            return previous  # no window, or no light at all: nothing to do
         system = self.system_for(ctx)
         ctx.scissor = None  # draw the whole map whatever the UI left set
 
@@ -88,7 +90,7 @@ class ShadowMapPass(RenderPass):
         if casters is None:
             scene = self.scene_for(frame)
             casters, version = scene.shadow_casters(), scene.version
-        system.update(lights, casters, version)
+        system.update(lights, casters, version, sun)
         return previous  # side product only
 
     def release(self) -> None:

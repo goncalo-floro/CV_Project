@@ -200,6 +200,8 @@ def run() -> None:
     pipeline panel); clicking the view captures it again.
     The render pipeline runs every frame; until the PBR pass exists its
     image is one G-buffer attachment, and ``G`` shows the next one.
+
+    ``Tab`` (or its button in the header) hides / shows the side panel.
     """
     pygame.init()
     try:
@@ -280,6 +282,12 @@ def run() -> None:
                 # Quit: window close button (the "Sair" button is below).
                 elif event.type == pygame.QUIT:
                     running = False
+
+                # Tab: hide / show the side panel (not Alt+Tab).
+                elif event.type == pygame.KEYDOWN and event.key == pygame.K_TAB:
+                    if not event.mod & pygame.KMOD_ALT:
+                        window.toggle_sidebar(screen.get_size())
+                        layout = window.layout(screen.get_size(), first_person)
 
                 # R: put the camera back in its initial position.
                 elif event.type == pygame.KEYDOWN and event.key == pygame.K_r:
@@ -376,6 +384,10 @@ def run() -> None:
                         continue
                     if window.error_rect and window.error_rect.collidepoint(event.pos):
                         error_message = None
+                        continue
+                    if layout.sidebar_button.collidepoint(event.pos):
+                        window.toggle_sidebar(screen.get_size())
+                        layout = window.layout(screen.get_size(), first_person)
                         continue
                     if layout.exit_button.collidepoint(event.pos):  # "Sair"
                         running = False

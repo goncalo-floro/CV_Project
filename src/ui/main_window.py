@@ -8,8 +8,8 @@ transparent surface (:meth:`MainWindow.draw`) that is laid over it.
 Layout of the window, from top to bottom:
 
 * header: title, name of the open file, "Abrir projeto", "Mapa de lux"
-  (editor only), "Primeira pessoa" (or "Voltar" in first-person mode) and
-  "Sair";
+  (editor only), "Primeira pessoa" (or "Voltar" in first-person mode), the
+  button that hides / shows the side panel, and "Sair";
 * the 3D room view, with the room summary, the messages (last error,
   import warnings) and the lux legend laid over it; on its right, the
   furniture sidebar (see ``sidebar``), or in first-person mode the render
@@ -18,7 +18,8 @@ Layout of the window, from top to bottom:
 
 Everything adapts to the window size (:meth:`MainWindow.layout`): sizes
 follow the interface scale (see ``theme``); in a narrow window the header
-buttons lose their labels (a tooltip shows them) and the controls wrap.
+buttons lose their labels (a tooltip shows them), the controls wrap, and
+the side panel starts hidden.
 """
 
 from dataclasses import dataclass
@@ -55,6 +56,8 @@ else:
 TRANSPARENT = (0, 0, 0, 0)  # where the interface lets the 3D view show
 # The window lists at most this many warnings; the console has them all.
 MAX_WARNINGS_SHOWN = 4
+# Below this width (in ``px`` units) the side panel starts hidden.
+_NARROW_WINDOW = 640
 _NOWHERE = pygame.Rect(0, 0, 0, 0)  # parts that are not shown: never clicked
 
 # (keys, what they do), most useful first: the last ones are dropped when
@@ -68,6 +71,7 @@ _EDITOR_CONTROLS = (
     ("R", "repor vista"),
     ("C", "paredes"),
     ("L", "mapa de lux"),
+    ("Tab", "painel"),
     ("Clique na luz selecionada", "ligar / desligar"),
 )
 _WALK_CONTROLS = (
@@ -78,6 +82,7 @@ _WALK_CONTROLS = (
     ("Shift", "correr"),
     ("Clique numa luz", "ligar / desligar"),
     ("G", "vista G-buffer"),
+    ("Tab", "painel"),
 )
 
 
@@ -91,6 +96,7 @@ class WindowLayout:
     open_button: pygame.Rect
     lux_button: pygame.Rect  # "Mapa de lux" (editor only)
     view_button: pygame.Rect  # "Primeira pessoa" / "Voltar"
+    sidebar_button: pygame.Rect  # hides / shows the side panel
     exit_button: pygame.Rect
     compact: bool  # header buttons without labels
     title_area: pygame.Rect  # what the buttons leave free in the header
@@ -105,6 +111,9 @@ class MainWindow:
     def __init__(self, sidebar: Sidebar) -> None:
         self.sidebar = sidebar
         self.pipeline_panel = PipelinePanel()
+        # Side panel shown / hidden by the user (button or Tab); ``None``
+        # until then: shown if the window is wide enough.
+        self._sidebar_open: Optional[bool] = None
         # Walls in front of the camera cut low (toggled with C).
         self.cut_walls = True
         # Toggled with the "Mapa de lux" button or L.
@@ -113,6 +122,16 @@ class MainWindow:
         # Clickable area of the warnings box, or None when it is not shown.
         self.warning_rect: Optional[pygame.Rect] = None
         self.error_rect: Optional[pygame.Rect] = None  # same, for the error
+
+    def toggle_sidebar(self, size: Tuple[int, int]) -> None:
+        """Hide the side panel, or show it again, in a window of ``size``."""
+        self._sidebar_open = not self._sidebar_shown(size)
+
+    def _sidebar_shown(self, size: Tuple[int, int]) -> bool:
+        if self._sidebar_open is not None:
+            return self._sidebar_open
+        theme.set_window_size(size)
+        return size[0] >= px(_NARROW_WINDOW)
 
     def layout(self, size: Tuple[int, int], first_person: bool = False) -> WindowLayout:
         """Rectangles of every part of the window for a window of ``size``.
@@ -130,7 +149,7 @@ class MainWindow:
         labels = [] if first_person else ["Abrir projeto", "Mapa de lux"]
         labels.append(_view_label(first_person))
         labelled = sum(theme.button_width(label) + gap for label in labels)
-        icons = button_height + gap  # "Sair"
+        icons = 2 * (button_height + gap)  # side panel and "Sair"
         compact = labelled + icons + px(150) > width - 2 * margin
         right = width - margin
         top = (header_height - button_height) // 2
@@ -144,6 +163,7 @@ class MainWindow:
             return rect
 
         exit_button = place()
+        sidebar_button = place()
         view_button = place(labels[-1])
         lux_button = _NOWHERE if first_person else place(labels[1])
         open_button = _NOWHERE if first_person else place(labels[0])
@@ -158,11 +178,13 @@ class MainWindow:
 
         body_height = max(1, height - header_height - controls_height)
         room_right = width - margin
-        sidebar_width = min(px(260), max(px(190), round(width * 0.34)), width // 2)
-        sidebar = pygame.Rect(
-            room_right - sidebar_width, header_height, sidebar_width, body_height
-        )
-        room_right = sidebar.left - px(10)
+        sidebar = _NOWHERE
+        if self._sidebar_shown(size):
+            sidebar_width = min(px(260), max(px(190), round(width * 0.34)), width // 2)
+            sidebar = pygame.Rect(
+                room_right - sidebar_width, header_height, sidebar_width, body_height
+            )
+            room_right = sidebar.left - px(10)
         room_area = pygame.Rect(
             margin, header_height, max(1, room_right - margin), body_height
         )
@@ -170,6 +192,7 @@ class MainWindow:
             open_button,
             lux_button,
             view_button,
+            sidebar_button,
             exit_button,
             compact,
             title_area,
@@ -265,7 +288,10 @@ class MainWindow:
             )
         screen.set_clip(None)
 
-        if first_person is not None and pipeline is not None:
+        if not layout.sidebar.width:
+            self.sidebar.hide()
+            self.pipeline_panel.hide()
+        elif first_person is not None and pipeline is not None:
             self.sidebar.hide()
             self.pipeline_panel.draw(screen, layout.sidebar, pipeline, lights)
         else:
@@ -383,6 +409,7 @@ class MainWindow:
         name = theme.fit(path.name, "body", area.right - left - px(8))
         theme.text(screen, name, "body", theme.MUTED_COLOR, midleft=(left, area.centery))
 
+        panel_label = "Esconder painel (Tab)" if layout.sidebar.width else "Mostrar painel (Tab)"
         buttons = [
             # (where, label, icon, style, enabled, whether the label is shown)
             (layout.open_button, "Abrir projeto", "open", theme.NEUTRAL, True, True),
@@ -402,6 +429,7 @@ class MainWindow:
                 has_room,
                 True,
             ),
+            (layout.sidebar_button, panel_label, "sidebar", theme.NEUTRAL, True, False),
             (layout.exit_button, "Sair", "close", theme.QUIET_DANGER, True, False),
         ]
         for rect, label, icon, style, enabled, labelled in buttons:

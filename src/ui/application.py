@@ -62,9 +62,9 @@ _MOVE_KEYS = {
     pygame.K_LEFT: (0, -1),
 }
 
-# Room shown when the application starts: <project>/files/sala_simples.dxf.
+# Room shown when the application starts: <project>/files/sala_complexa.dxf.
 DEFAULT_ROOM_PATH = (
-    Path(__file__).resolve().parents[2] / "files" / "sala_simples.dxf"
+    Path(__file__).resolve().parents[2] / "files" / "sala_complexa.dxf"
 )
 
 

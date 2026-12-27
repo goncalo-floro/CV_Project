@@ -324,6 +324,10 @@ def icon(name: str, size: int, color: Color) -> pygame.Surface:
     elif name == "sidebar":
         line((3, 4), (21, 4), (21, 20), (3, 20), (3, 4))
         line((15, 4), (15, 20))
+    elif name == "fullscreen":
+        for x, dx in ((4, 5), (20, -5)):
+            for y, dy in ((4, 5), (20, -5)):
+                line((x + dx, y), (x, y), (x, y + dy))
     elif name == "close":
         line((6, 6), (18, 18))
         line((18, 6), (6, 18))

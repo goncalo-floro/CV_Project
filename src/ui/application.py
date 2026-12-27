@@ -147,6 +147,14 @@ def _mouse_look(walker: FirstPersonCamera, anchor: Tuple[int, int]) -> None:
         pygame.mouse.set_pos(anchor)
 
 
+def _set_fullscreen(window: MainWindow, on: bool) -> None:
+    """First person: only the 3D view, on the whole screen, or back to the
+    window. The interface surface follows the new size by itself."""
+    if window.fullscreen != on:
+        window.fullscreen = on
+        pygame.display.toggle_fullscreen()
+
+
 def _light_at(
     pos: Tuple[int, int],
     area: pygame.Rect,
@@ -200,6 +208,8 @@ def run() -> None:
     pipeline panel); clicking the view captures it again.
     The render pipeline runs every frame; until the PBR pass exists its
     image is one G-buffer attachment, and ``G`` shows the next one.
+    ``F`` (or its button) shows only the view, on the whole screen, until
+    ``Esc`` is pressed.
 
     ``Tab`` (or its button in the header) hides / shows the side panel.
     """
@@ -285,7 +295,7 @@ def run() -> None:
 
                 # Tab: hide / show the side panel (not Alt+Tab).
                 elif event.type == pygame.KEYDOWN and event.key == pygame.K_TAB:
-                    if not event.mod & pygame.KMOD_ALT:
+                    if not event.mod & pygame.KMOD_ALT and not window.fullscreen:
                         window.toggle_sidebar(screen.get_size())
                         layout = window.layout(screen.get_size(), first_person)
 
@@ -301,9 +311,22 @@ def run() -> None:
                     and event.key == pygame.K_ESCAPE
                     and first_person
                 ):
-                    if mouse_locked:
+                    if window.fullscreen:  # first leave the full screen
+                        _set_fullscreen(window, False)
+                    elif mouse_locked:
                         mouse_locked = False
                         _lock_mouse(False, layout.room_area.center)
+
+                # F in first person: full screen, with the mouse captured.
+                elif (
+                    event.type == pygame.KEYDOWN
+                    and event.key == pygame.K_f
+                    and first_person
+                ):
+                    _set_fullscreen(window, not window.fullscreen)
+                    mouse_locked = True
+                    layout = window.layout(_window_size(), first_person)
+                    _lock_mouse(True, layout.room_area.center)
 
                 # G in first person: show the next G-buffer attachment
                 # (albedo, normal, position, depth, material).
@@ -402,6 +425,12 @@ def run() -> None:
                         # and given back on leaving it.
                         mouse_locked = first_person
                         _lock_mouse(mouse_locked, layout.room_area.center)
+                        continue
+                    if layout.fullscreen_button.collidepoint(event.pos):
+                        _set_fullscreen(window, True)
+                        mouse_locked = True
+                        layout = window.layout(_window_size(), first_person)
+                        _lock_mouse(True, layout.room_area.center)
                         continue
                     if first_person:
                         # A pipeline row switches that pass on / off, "-" / "+"

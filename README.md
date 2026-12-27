@@ -184,6 +184,7 @@ O botão **Primeira pessoa** põe-nos nessa posição, à altura dos olhos
 | Prender o rato outra vez | Clicar na vista |
 | Ligar / desligar uma luz | Clicar nela (com o rato preso, a mira do centro) |
 | Esconder / mostrar o painel da pipeline | `Tab`; se não couber na janela, a roda do rato percorre-o |
+| Ecrã inteiro, só com a vista | `F`, ou o botão no topo; `Esc` para sair |
 | Mudar a vista do G-buffer | `G` (Albedo → Normal → Posição → Profundidade → Material) |
 
 O corpo é um círculo de 25 cm de raio: não atravessa paredes nem móveis e

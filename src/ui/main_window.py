@@ -8,8 +8,9 @@ transparent surface (:meth:`MainWindow.draw`) that is laid over it.
 Layout of the window, from top to bottom:
 
 * header: title, name of the open file, "Abrir projeto", "Mapa de lux"
-  (editor only), "Primeira pessoa" (or "Voltar" in first-person mode) and
-  the button that hides / shows the side panel;
+  (editor only), "Primeira pessoa" (or "Voltar" in first-person mode), the
+  full screen button (first person only) and the button that hides / shows
+  the side panel;
 * the 3D room view, with the room summary, the messages (last error,
   import warnings) and the lux legend laid over it; on its right, the
   furniture sidebar (see ``sidebar``), or in first-person mode the render
@@ -19,7 +20,8 @@ Layout of the window, from top to bottom:
 Everything adapts to the window size (:meth:`MainWindow.layout`): sizes
 follow the interface scale (see ``theme``); in a narrow window the header
 buttons lose their labels (a tooltip shows them), the controls wrap, and
-the side panel starts hidden.
+the side panel starts hidden. In full screen (first person only) there is
+nothing but the 3D view.
 """
 
 from dataclasses import dataclass
@@ -81,6 +83,7 @@ _WALK_CONTROLS = (
     ("Clique na vista", "prender o rato"),
     ("Shift", "correr"),
     ("Clique numa luz", "ligar / desligar"),
+    ("F", "ecrã inteiro"),
     ("G", "vista G-buffer"),
     ("Tab", "painel"),
 )
@@ -96,6 +99,7 @@ class WindowLayout:
     open_button: pygame.Rect
     lux_button: pygame.Rect  # "Mapa de lux" (editor only)
     view_button: pygame.Rect  # "Primeira pessoa" / "Voltar"
+    fullscreen_button: pygame.Rect  # first person only
     sidebar_button: pygame.Rect  # hides / shows the side panel
     compact: bool  # header buttons without labels
     title_area: pygame.Rect  # what the buttons leave free in the header
@@ -113,6 +117,8 @@ class MainWindow:
         # Side panel shown / hidden by the user (button or Tab); ``None``
         # until then: shown if the window is wide enough.
         self._sidebar_open: Optional[bool] = None
+        # First person in full screen: only the 3D view is shown.
+        self.fullscreen = False
         # Walls in front of the camera cut low (toggled with C).
         self.cut_walls = True
         # Toggled with the "Mapa de lux" button or L.
@@ -140,6 +146,20 @@ class MainWindow:
         """
         theme.set_window_size(size)
         width, height = size
+        if self.fullscreen:
+            view = pygame.Rect(0, 0, max(1, width), max(1, height))
+            return WindowLayout(
+                open_button=_NOWHERE,
+                lux_button=_NOWHERE,
+                view_button=_NOWHERE,
+                fullscreen_button=_NOWHERE,
+                sidebar_button=_NOWHERE,
+                compact=False,
+                title_area=_NOWHERE,
+                room_area=view,
+                sidebar=_NOWHERE,
+                controls=[],
+            )
         margin, gap = px(14), px(8)
         header_height, button_height = px(58), px(34)
 
@@ -148,7 +168,7 @@ class MainWindow:
         labels = [] if first_person else ["Abrir projeto", "Mapa de lux"]
         labels.append(_view_label(first_person))
         labelled = sum(theme.button_width(label) + gap for label in labels)
-        icons = button_height + gap  # side panel
+        icons = (2 if first_person else 1) * (button_height + gap)
         compact = labelled + icons + px(150) > width - 2 * margin
         right = width - margin
         top = (header_height - button_height) // 2
@@ -162,6 +182,7 @@ class MainWindow:
             return rect
 
         sidebar_button = place()
+        fullscreen_button = place() if first_person else _NOWHERE
         view_button = place(labels[-1])
         lux_button = _NOWHERE if first_person else place(labels[1])
         open_button = _NOWHERE if first_person else place(labels[0])
@@ -190,6 +211,7 @@ class MainWindow:
             open_button,
             lux_button,
             view_button,
+            fullscreen_button,
             sidebar_button,
             compact,
             title_area,
@@ -235,6 +257,13 @@ class MainWindow:
             aimed_light: In first person, the light a click would switch.
         """
         layout = self.layout(screen.get_size(), first_person is not None)
+        if self.fullscreen:
+            screen.fill(TRANSPARENT)
+            self.sidebar.hide()
+            self.pipeline_panel.hide()
+            self.lux_legend.hide()
+            self.error_rect = self.warning_rect = None
+            return
         lights = editor.layout.lights if editor.layout is not None else ()
         area = layout.room_area
         screen.fill(theme.BACKGROUND_COLOR)
@@ -426,6 +455,14 @@ class MainWindow:
                 theme.PRIMARY if has_room else theme.NEUTRAL,
                 has_room,
                 True,
+            ),
+            (
+                layout.fullscreen_button,
+                "Ecrã inteiro (F), Esc para sair",
+                "fullscreen",
+                theme.NEUTRAL,
+                has_room,
+                False,
             ),
             (layout.sidebar_button, panel_label, "sidebar", theme.NEUTRAL, True, False),
         ]

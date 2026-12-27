@@ -9,13 +9,16 @@ Layout of the window, from top to bottom:
 
 * header: title, name of the open file, "Abrir projeto", "Mapa de lux"
   (editor only), "Primeira pessoa" (or "Voltar" in first-person mode) and
-  "Sair" buttons;
-* panel: one line with the room summary and, below it, the 3D room view;
-  on its right, the furniture sidebar (see ``sidebar``), or in first-person
-  mode the render pipeline panel (see ``pipeline_panel``);
-* a line with the mouse / keyboard controls (inside the panel, at the bottom);
-* optional boxes drawn over the bottom of the window: a red one with the
-  last error and a yellow one with the import warnings.
+  "Sair";
+* the 3D room view, with the room summary, the messages (last error,
+  import warnings) and the lux legend laid over it; on its right, the
+  furniture sidebar (see ``sidebar``), or in first-person mode the render
+  pipeline panel (see ``pipeline_panel``);
+* the mouse / keyboard controls.
+
+Everything adapts to the window size (:meth:`MainWindow.layout`): sizes
+follow the interface scale (see ``theme``); in a narrow window the header
+buttons lose their labels (a tooltip shows them) and the controls wrap.
 """
 
 from dataclasses import dataclass
@@ -24,6 +27,7 @@ from typing import List, Optional, Sequence, Tuple
 
 import pygame
 
+from . import theme
 from .camera import OrbitCamera
 from .first_person import FirstPersonCamera
 from .furniture_editor import FurnitureEditor
@@ -32,7 +36,7 @@ from .gl_view import GLRenderer
 from .lux_legend import LuxLegend
 from .room_view import FurnitureView
 from .sidebar import Sidebar
-from .theme import HIGHLIGHT_COLOR as SELECTED_COLOR
+from .theme import px
 
 
 # Works both as ``python src/main.py`` and as ``python -m src.main``.
@@ -48,47 +52,57 @@ else:
     from scene.luminaires import PlacedLight
 
 
-# Colours as (red, green, blue), 0-255.
 TRANSPARENT = (0, 0, 0, 0)  # where the interface lets the 3D view show
-BACKGROUND_COLOR = (24, 28, 36)
-PANEL_COLOR = (33, 38, 48)
-TEXT_COLOR = (232, 236, 242)
-SUBTITLE_COLOR = (165, 176, 191)
-BUTTON_COLOR = (56, 117, 219)
-BUTTON_HOVER_COLOR = (75, 136, 238)
-EXIT_COLOR = (150, 57, 62)
-EXIT_HOVER_COLOR = (185, 71, 77)
-LUX_ON_COLOR = (196, 120, 40)
-LUX_ON_HOVER_COLOR = (220, 140, 55)
-ERROR_COLOR = (120, 45, 50)
-WARNING_COLOR = (112, 84, 28)
 # The window lists at most this many warnings; the console has them all.
 MAX_WARNINGS_SHOWN = 4
-SIDEBAR_WIDTH = 230
+_NOWHERE = pygame.Rect(0, 0, 0, 0)  # parts that are not shown: never clicked
+
+# (keys, what they do), most useful first: the last ones are dropped when
+# there is no room for all of them.
+_EDITOR_CONTROLS = (
+    ("Arrastar", "mover vista"),
+    ("Botão direito", "orbitar"),
+    ("Roda", "zoom"),
+    ("Q / E", "rodar"),
+    ("Delete", "apagar"),
+    ("R", "repor vista"),
+    ("C", "paredes"),
+    ("L", "mapa de lux"),
+    ("Clique na luz selecionada", "ligar / desligar"),
+)
+_WALK_CONTROLS = (
+    ("WASD / setas", "andar"),
+    ("Rato", "olhar"),
+    ("Esc", "soltar o rato"),
+    ("Clique na vista", "prender o rato"),
+    ("Shift", "correr"),
+    ("Clique numa luz", "ligar / desligar"),
+    ("G", "vista G-buffer"),
+)
 
 
 @dataclass
 class WindowLayout:
-    """Where each part of the window goes, for a given window size."""
+    """Where each part of the window goes, for a given window size.
+
+    Parts that are not shown have an empty rectangle.
+    """
 
     open_button: pygame.Rect
+    lux_button: pygame.Rect  # "Mapa de lux" (editor only)
     view_button: pygame.Rect  # "Primeira pessoa" / "Voltar"
     exit_button: pygame.Rect
-    panel: pygame.Rect  # summary line + 3D view + controls line
-    room_area: pygame.Rect  # the 3D view inside the panel
+    compact: bool  # header buttons without labels
+    title_area: pygame.Rect  # what the buttons leave free in the header
+    room_area: pygame.Rect  # the 3D view
     sidebar: pygame.Rect
-    lux_button: pygame.Rect  # "Mapa de lux" (editor only)
+    controls: List[Tuple[pygame.Rect, str, str]]  # (where, keys, action)
 
 
 class MainWindow:
     """Draws the whole window each frame and remembers clickable areas."""
 
     def __init__(self, sidebar: Sidebar) -> None:
-        # ``Font(None, size)`` uses Pygame's built-in default font.
-        self.title_font = pygame.font.Font(None, 30)
-        self.body_font = pygame.font.Font(None, 20)
-        self.small_font = pygame.font.Font(None, 16)
-        self.error_font = pygame.font.Font(None, 19)
         self.sidebar = sidebar
         self.pipeline_panel = PipelinePanel()
         # Walls in front of the camera cut low (toggled with C).
@@ -98,30 +112,70 @@ class MainWindow:
         self.lux_legend = LuxLegend()
         # Clickable area of the warnings box, or None when it is not shown.
         self.warning_rect: Optional[pygame.Rect] = None
+        self.error_rect: Optional[pygame.Rect] = None  # same, for the error
 
-    def layout(self, size: Tuple[int, int]) -> WindowLayout:
+    def layout(self, size: Tuple[int, int], first_person: bool = False) -> WindowLayout:
         """Rectangles of every part of the window for a window of ``size``.
 
-        ``max(1, ...)`` keeps the sizes valid when the window is tiny.
+        Also sets the interface scale. ``max(1, ...)`` keeps the sizes
+        valid when the window is tiny.
         """
+        theme.set_window_size(size)
         width, height = size
-        exit_rect = pygame.Rect(max(16, width - 88), 16, 64, 32)
-        view_rect = pygame.Rect(max(16, exit_rect.left - 142), 16, 130, 32)
-        lux_rect = pygame.Rect(max(16, view_rect.left - 122), 16, 110, 32)
-        open_rect = pygame.Rect(max(16, lux_rect.left - 132), 16, 120, 32)
-        panel = pygame.Rect(
-            24, 64, max(1, width - 48 - SIDEBAR_WIDTH - 12), max(1, height - 80)
+        margin, gap = px(14), px(8)
+        header_height, button_height = px(58), px(34)
+
+        # Header buttons, from right to left; without labels if with them
+        # there would be little room left for the title.
+        labels = [] if first_person else ["Abrir projeto", "Mapa de lux"]
+        labels.append(_view_label(first_person))
+        labelled = sum(theme.button_width(label) + gap for label in labels)
+        icons = button_height + gap  # "Sair"
+        compact = labelled + icons + px(150) > width - 2 * margin
+        right = width - margin
+        top = (header_height - button_height) // 2
+
+        def place(label: str = "") -> pygame.Rect:
+            nonlocal right
+            wide = label and not compact
+            button_width = theme.button_width(label) if wide else button_height
+            rect = pygame.Rect(right - button_width, top, button_width, button_height)
+            right = rect.left - gap
+            return rect
+
+        exit_button = place()
+        view_button = place(labels[-1])
+        lux_button = _NOWHERE if first_person else place(labels[1])
+        open_button = _NOWHERE if first_person else place(labels[0])
+        title_area = pygame.Rect(margin, 0, max(0, right - margin), header_height)
+
+        # Controls at the bottom: up to two lines, one in a short window,
+        # none in a tiny one.
+        max_lines = 2 if height >= px(560) else 1 if height >= px(300) else 0
+        controls, controls_height = _place_controls(
+            _WALK_CONTROLS if first_person else _EDITOR_CONTROLS, size, max_lines
         )
-        sidebar = pygame.Rect(panel.right + 12, 64, SIDEBAR_WIDTH, panel.height)
-        # The 3D view sits between the summary line and the controls line.
+
+        body_height = max(1, height - header_height - controls_height)
+        room_right = width - margin
+        sidebar_width = min(px(260), max(px(190), round(width * 0.34)), width // 2)
+        sidebar = pygame.Rect(
+            room_right - sidebar_width, header_height, sidebar_width, body_height
+        )
+        room_right = sidebar.left - px(10)
         room_area = pygame.Rect(
-            panel.left + 12,
-            panel.top + 34,
-            max(0, panel.width - 24),
-            max(0, panel.height - 62),
+            margin, header_height, max(1, room_right - margin), body_height
         )
         return WindowLayout(
-            open_rect, view_rect, exit_rect, panel, room_area, sidebar, lux_rect
+            open_button,
+            lux_button,
+            view_button,
+            exit_button,
+            compact,
+            title_area,
+            room_area,
+            sidebar,
+            controls,
         )
 
     def draw(
@@ -160,97 +214,70 @@ class MainWindow:
             lux: The lux map shown in the editor, or ``None``.
             aimed_light: In first person, the light a click would switch.
         """
-        layout = self.layout(screen.get_size())
+        layout = self.layout(screen.get_size(), first_person is not None)
         lights = editor.layout.lights if editor.layout is not None else ()
-        # Header.
-        screen.fill(BACKGROUND_COLOR)
-        title = self.title_font.render("Interior Design Simulator", True, TEXT_COLOR)
-        screen.blit(title, (24, 21))
-        screen.blit(
-            self.body_font.render(current_path.name, True, SUBTITLE_COLOR),
-            (24 + title.get_width() + 16, 25),
-        )
-        if first_person is None:
-            self._draw_button(
-                screen, layout.open_button, "Abrir projeto", BUTTON_COLOR, BUTTON_HOVER_COLOR
-            )
-        if room is not None and first_person is None:
-            on = self.lux_map
-            self._draw_button(
-                screen,
-                layout.lux_button,
-                "Mapa de lux",
-                LUX_ON_COLOR if on else BUTTON_COLOR,
-                LUX_ON_HOVER_COLOR if on else BUTTON_HOVER_COLOR,
-            )
-        if room is not None:
-            self._draw_button(
-                screen,
-                layout.view_button,
-                "Voltar" if first_person is not None else "Primeira pessoa",
-                BUTTON_COLOR,
-                BUTTON_HOVER_COLOR,
-            )
-        self._draw_button(
-            screen, layout.exit_button, "Sair", EXIT_COLOR, EXIT_HOVER_COLOR
-        )
-
-        panel = layout.panel
-        pygame.draw.rect(screen, PANEL_COLOR, panel, border_radius=12)
+        area = layout.room_area
+        screen.fill(theme.BACKGROUND_COLOR)
 
         if room is not None:
-            self._draw_room_summary(screen, panel, room)
             # A hole in the interface: the 3D view drawn below shows here.
-            screen.fill(TRANSPARENT, layout.room_area)
-            if first_person is not None and not mouse_locked:
-                self._draw_hint(
-                    screen, layout.room_area, "Clica na vista para controlar a câmara"
+            screen.fill(TRANSPARENT, area)
+            theme.round_corners(screen, area, theme.BACKGROUND_COLOR, 12)
+        else:
+            theme.box(screen, area, theme.SURFACE_COLOR, 12)
+
+        # Nothing drawn over the view may leave it.
+        screen.set_clip(area)
+        if room is None:
+            lines = theme.wrap(
+                "Abre um ficheiro DXF para visualizar a sala.", "body", area.width - px(40)
+            )
+            line_height = theme.font("body").get_linesize()
+            for index, line in enumerate(lines):
+                theme.text(
+                    screen, line, "body", theme.MUTED_COLOR,
+                    center=(area.centerx, area.centery + index * line_height),
                 )
-            if first_person is not None:
-                self._draw_aim(screen, layout.room_area, mouse_locked, aimed_light)
-        else:
-            message = self.body_font.render(
-                "Abre um ficheiro DXF para visualizar a sala.", True, SUBTITLE_COLOR
-            )
-            screen.blit(message, message.get_rect(center=panel.center))
-
-        if first_person is not None and pipeline is not None:
-            self.pipeline_panel.draw(screen, layout.sidebar, pipeline, lights)
-            controls = (
-                "WASD / setas: andar   Shift: correr   Rato: olhar   "
-                "Esc: soltar o rato   Clique na vista: prender o rato   "
-                "Clique numa luz: ligar / desligar   "
-                "G: vista G-buffer"
-            )
-        else:
-            self.sidebar.draw(
-                screen, layout.sidebar, editor.selected, editor.selection_note(), lights
-            )
-            controls = (
-                "Direito: orbitar   Roda: zoom   R: repor vista   "
-                "C: paredes   L: mapa de lux   Q/E: rodar   Delete: apagar   "
-                "Clique na luz selecionada: ligar / desligar"
-            )
-        screen.blit(
-            self.small_font.render(controls, True, SUBTITLE_COLOR),
-            (panel.left + 14, panel.bottom - 20),
-        )
-
+        elif first_person is not None:
+            if not mouse_locked:
+                self._draw_label(
+                    screen, area, area.centery, "Clica na vista para controlar a câmara"
+                )
+            self._draw_aim(screen, area, mouse_locked, aimed_light)
         if room is not None and first_person is None and lux is not None:
-            self.lux_legend.draw(screen, layout.room_area, lux)
+            self.lux_legend.draw(screen, area, lux)
         else:
             self.lux_legend.hide()
 
-        # Message boxes are stacked upwards from the bottom of the window:
-        # the error box first, then the warnings box just above it.
-        bottom = screen.get_height() - 12
+        # Along the top of the view: the summary, then the messages.
+        top = area.top + px(12)
+        if room is not None:
+            top = self._draw_room_summary(screen, area, room).bottom + px(8)
+        self.error_rect = self.warning_rect = None
         if error_message:
-            bottom = self._draw_box(screen, [error_message], ERROR_COLOR, bottom).top - 8
-        self.warning_rect = None
-        if room is not None and room.warnings and show_warnings:
-            self.warning_rect = self._draw_box(
-                screen, _warning_lines(room.warnings), WARNING_COLOR, bottom
+            self.error_rect = self._draw_message(
+                screen, area, [error_message], theme.DANGER_COLOR, top
             )
+            top = self.error_rect.bottom + px(8)
+        if room is not None and room.warnings and show_warnings:
+            self.warning_rect = self._draw_message(
+                screen, area, _warning_lines(room.warnings), theme.WARNING_COLOR, top
+            )
+        screen.set_clip(None)
+
+        if first_person is not None and pipeline is not None:
+            self.sidebar.hide()
+            self.pipeline_panel.draw(screen, layout.sidebar, pipeline, lights)
+        else:
+            self.pipeline_panel.hide()
+            self.sidebar.draw(
+                screen, layout.sidebar, editor.selected, editor.selection_note(), lights
+            )
+
+        for rect, keys, action in layout.controls:
+            _draw_control(screen, rect, keys, action)
+        self._draw_header(screen, layout, room is not None, current_path, first_person is not None)
+        theme.update_cursor()
 
     def draw_view(
         self,
@@ -307,100 +334,197 @@ class MainWindow:
     ) -> None:
         """First person: a small dot where the captured mouse points, and
         what a click does when that is a light."""
-        color = SELECTED_COLOR if light is not None else TEXT_COLOR
+        color = theme.HIGHLIGHT_COLOR if light is not None else theme.TEXT_COLOR
         if mouse_locked:
-            pygame.draw.circle(screen, (16, 19, 26), area.center, 4)
-            pygame.draw.circle(screen, color, area.center, 6 if light is not None else 3, 2)
+            pygame.draw.circle(screen, theme.OVERLAY_COLOR[:3], area.center, px(4))
+            pygame.draw.circle(
+                screen, color, area.center, px(6 if light is not None else 3), px(2)
+            )
         if light is not None:
             text = "Clica para {}: {}".format("desligar" if light.on else "ligar", light.preset.name)
-            label = self.body_font.render(text, True, color)
-            box = label.get_rect(midbottom=(area.centerx, area.bottom - 24)).inflate(20, 12)
-            pygame.draw.rect(screen, (16, 19, 26, 190), box, border_radius=8)
-            screen.blit(label, label.get_rect(center=box.center))
+            self._draw_label(screen, area, area.bottom - px(40), text, color)
 
-    def _draw_hint(self, screen: pygame.Surface, area: pygame.Rect, text: str) -> None:
-        """A short message on a dark, half-transparent label, centred over
-        the 3D view."""
-        label = self.body_font.render(text, True, TEXT_COLOR)
-        box = label.get_rect(center=area.center).inflate(28, 16)
-        pygame.draw.rect(screen, (16, 19, 26, 190), box, border_radius=8)
-        screen.blit(label, label.get_rect(center=box.center))
-
-    def _draw_button(
+    def _draw_label(
         self,
         screen: pygame.Surface,
-        rect: pygame.Rect,
-        label: str,
-        color: Tuple[int, int, int],
-        hover_color: Tuple[int, int, int],
+        area: pygame.Rect,
+        centre_y: int,
+        text: str,
+        color: theme.Color = theme.TEXT_COLOR,
     ) -> None:
-        """Draw a rounded button, lighter while the mouse is over it."""
-        button_color = (
-            hover_color
-            if pygame.mouse.get_visible() and rect.collidepoint(pygame.mouse.get_pos())
-            else color
-        )
-        pygame.draw.rect(screen, button_color, rect, border_radius=8)
-        label_image = self.body_font.render(label, True, TEXT_COLOR)
-        screen.blit(label_image, label_image.get_rect(center=rect.center))
+        """A short message on a dark, half-transparent label, centred
+        horizontally over the 3D view."""
+        text = theme.fit(text, "body", area.width - px(48))
+        width, height = theme.font("body").size(text)
+        box = pygame.Rect(0, 0, width + px(28), height + px(14))
+        box.center = (area.centerx, centre_y)
+        theme.box(screen, box, theme.OVERLAY_COLOR, 8)
+        theme.text(screen, text, "body", color, center=box.center)
+
+    def _draw_header(
+        self,
+        screen: pygame.Surface,
+        layout: WindowLayout,
+        has_room: bool,
+        path: Path,
+        first_person: bool,
+    ) -> None:
+        """Title, file name and buttons; then the tooltip of the button
+        under the mouse, if it has no label."""
+        area = layout.title_area
+        title = "Interior Design Simulator"
+        left = area.left
+        # In a narrow window the file name matters more than the title.
+        if theme.font("title").size(title)[0] + px(90) <= area.width:
+            shown = theme.text(
+                screen, title, "title", theme.TEXT_COLOR, midleft=(left, area.centery)
+            )
+            left = shown.right + px(14)
+        name = theme.fit(path.name, "body", area.right - left - px(8))
+        theme.text(screen, name, "body", theme.MUTED_COLOR, midleft=(left, area.centery))
+
+        buttons = [
+            # (where, label, icon, style, enabled, whether the label is shown)
+            (layout.open_button, "Abrir projeto", "open", theme.NEUTRAL, True, True),
+            (
+                layout.lux_button,
+                "Mapa de lux",
+                "lux",
+                theme.ACTIVE if self.lux_map else theme.NEUTRAL,
+                has_room,
+                True,
+            ),
+            (
+                layout.view_button,
+                _view_label(first_person),
+                "back" if first_person else "person",
+                theme.PRIMARY if has_room else theme.NEUTRAL,
+                has_room,
+                True,
+            ),
+            (layout.exit_button, "Sair", "close", theme.QUIET_DANGER, True, False),
+        ]
+        for rect, label, icon, style, enabled, labelled in buttons:
+            if not rect.width:
+                continue
+            labelled = labelled and not layout.compact
+            over = theme.button(screen, rect, label if labelled else "", style, icon, enabled)
+            if over and not labelled:
+                self._draw_tooltip(screen, rect, label)
+
+    def _draw_tooltip(self, screen: pygame.Surface, rect: pygame.Rect, label: str) -> None:
+        """``label`` under the button ``rect``, kept inside the window."""
+        width, height = theme.font("small").size(label)
+        box = pygame.Rect(0, rect.bottom + px(6), width + px(16), height + px(8))
+        box.centerx = rect.centerx
+        box.right = min(box.right, screen.get_width() - px(6))
+        theme.box(screen, box, theme.CARD_HOVER_COLOR, 6)
+        theme.text(screen, label, "small", theme.TEXT_COLOR, center=box.center)
 
     def _draw_room_summary(
-        self,
-        screen: pygame.Surface,
-        panel: pygame.Rect,
-        room: RoomPlan,
-    ) -> None:
-        """Draw the summary line (size, area, ceiling height) at the top of the panel."""
+        self, screen: pygame.Surface, area: pygame.Rect, room: RoomPlan
+    ) -> pygame.Rect:
+        """Size, floor area and ceiling height, in the view's top left corner."""
         min_x, min_y, max_x, max_y = room.bounds
-        summary = "{:.2f} x {:.2f} m    {:.2f} m²    pé-direito {:.2f} m".format(
+        summary = "{:.2f} × {:.2f} m   ·   {:.2f} m²   ·   pé-direito {:.2f} m".format(
             max_x - min_x, max_y - min_y, room.area_m2, room.wall_height
         )
-        screen.blit(
-            self.body_font.render(summary, True, TEXT_COLOR),
-            (panel.left + 14, panel.top + 12),
+        summary = theme.fit(summary, "body", area.width - px(48))
+        width, height = theme.font("body").size(summary)
+        box = pygame.Rect(
+            area.left + px(12), area.top + px(12), width + px(24), height + px(10)
         )
+        theme.box(screen, box, theme.OVERLAY_COLOR, 8)
+        theme.text(screen, summary, "body", theme.TEXT_COLOR, center=box.center)
+        return box
 
-    def _draw_box(
+    def _draw_message(
         self,
         screen: pygame.Surface,
+        area: pygame.Rect,
         paragraphs: Sequence[str],
-        color: Tuple[int, int, int],
-        bottom: int,
+        color: theme.Color,
+        top: int,
     ) -> pygame.Rect:
-        """Draw word-wrapped paragraphs in a box whose bottom edge is ``bottom``.
+        """Draw word-wrapped paragraphs in a box over the view, from ``top``
+        down; clicking the box closes it (the "x" says so).
 
         Paragraphs starting with ``-`` are list items: their continuation
         lines are indented. Returns the rectangle of the box.
         """
-        # Word wrap: add words to the current line until it would become
-        # wider than the box, then start a new line.
-        max_width = max(80, screen.get_width() - 72)
-        lines: List[str] = []
-        for paragraph in paragraphs:
-            current_line = ""
-            for word in paragraph.split():
-                candidate = "{} {}".format(current_line, word).strip()
-                if current_line and self.error_font.size(candidate)[0] > max_width:
-                    lines.append(current_line)
-                    current_line = "  " + word if paragraph.startswith("-") else word
-                else:
-                    current_line = candidate
-            if current_line:
-                lines.append(current_line)
-
-        # The box grows upwards from ``bottom`` to fit all the lines.
-        line_height = self.error_font.get_linesize()
-        box_height = line_height * len(lines) + 20
+        padding, close = px(12), px(16)
+        width = max(1, min(px(620), area.width - 2 * px(12)))
+        text_width = max(1, width - 3 * padding - close)
+        lines = [
+            line
+            for paragraph in paragraphs
+            for line in theme.wrap(
+                paragraph, "body", text_width, "   " if paragraph.startswith("-") else ""
+            )
+        ]
+        line_height = theme.font("body").get_linesize()
+        # Too many lines for the view: the last one shown ends in "…".
+        visible = max(1, (area.bottom - px(12) - top - 2 * padding) // line_height)
+        if len(lines) > visible:
+            lines = lines[: visible - 1] + [
+                theme.fit(lines[visible - 1] + " " + "…" * 3, "body", text_width)
+            ]
         box = pygame.Rect(
-            24, bottom - box_height, screen.get_width() - 48, box_height
+            area.left + px(12), top, width, line_height * len(lines) + 2 * padding
         )
-        pygame.draw.rect(screen, color, box, border_radius=8)
+        over = theme.hovered(box, area)
+        theme.box(screen, box, color, 8)
+        screen.blit(
+            theme.icon("close", close, theme.TEXT_COLOR if over else theme.MUTED_COLOR),
+            (box.right - padding - close, box.top + padding),
+        )
         for index, line in enumerate(lines):
-            rendered = self.error_font.render(line, True, TEXT_COLOR)
-            screen.blit(
-                rendered, (box.left + 12, box.top + 10 + index * line_height)
+            theme.text(
+                screen, line, "body", theme.TEXT_COLOR,
+                topleft=(box.left + padding, box.top + padding + index * line_height),
             )
         return box
+
+
+def _view_label(first_person: bool) -> str:
+    return "Voltar" if first_person else "Primeira pessoa"
+
+
+def _place_controls(
+    controls: Sequence[Tuple[str, str]], size: Tuple[int, int], max_lines: int
+) -> Tuple[List[Tuple[pygame.Rect, str, str]], int]:
+    """Lay the controls out in at most ``max_lines`` lines at the bottom of
+    the window; returns them with their rectangles, and the total height."""
+    margin, gap, line_height = px(14), px(16), px(24)
+    measure = theme.font("small").size
+    placed = []
+    left, line = margin, 0
+    for keys, action in controls:
+        width = measure(keys)[0] + px(12) + px(6) + measure(action)[0]
+        if left > margin and left + width > size[0] - margin:
+            left, line = margin, line + 1
+        if line >= max_lines or left + width > size[0] - margin:
+            break
+        placed.append((pygame.Rect(left, line * line_height, width, line_height), keys, action))
+        left += width + gap
+    if not placed:
+        return [], margin
+    padding = px(8)
+    lines_height = placed[-1][0].bottom
+    top = size[1] - padding - lines_height
+    placed = [(rect.move(0, top), keys, action) for rect, keys, action in placed]
+    return placed, lines_height + 2 * padding
+
+
+def _draw_control(screen: pygame.Surface, rect: pygame.Rect, keys: str, action: str) -> None:
+    """The keys on a small key cap, then what they do."""
+    cap = pygame.Rect(rect.left, 0, theme.font("small").size(keys)[0] + px(12), px(19))
+    cap.centery = rect.centery
+    theme.box(screen, cap, theme.CARD_COLOR, 5)
+    theme.text(screen, keys, "small", theme.TEXT_COLOR, center=cap.center)
+    theme.text(
+        screen, action, "small", theme.MUTED_COLOR, midleft=(cap.right + px(6), rect.centery)
+    )
 
 
 def _warning_lines(warnings: Sequence[str]) -> List[str]:
@@ -409,8 +533,7 @@ def _warning_lines(warnings: Sequence[str]) -> List[str]:
     count = len(warnings)
     lines = [
         "{} aviso{} ao carregar; os elementos com problemas foram ignorados "
-        "ou corrigidos e o resto da sala foi carregado. "
-        "(Clica aqui para fechar.)".format(
+        "ou corrigidos e o resto da sala foi carregado.".format(
             count, "" if count == 1 else "s"
         )
     ]

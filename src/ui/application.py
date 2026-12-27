@@ -39,8 +39,9 @@ from .file_dialog import FileDialogError, choose_dxf_file
 from .first_person import FirstPersonCamera
 from .furniture_editor import FurnitureEditor
 from .gl_view import GLRenderer
-from .main_window import BACKGROUND_COLOR, MainWindow
+from .main_window import MainWindow
 from .sidebar import Sidebar
+from .theme import BACKGROUND_COLOR
 
 
 # Holding Q / E keeps rotating: first repeat after this delay, then one
@@ -254,11 +255,13 @@ def run() -> None:
         # In first person: True while the mouse is captured (moving it looks
         # around), False after Esc (the cursor is free to click buttons).
         mouse_locked = False
+        # Where the captured mouse is kept: the centre of the 3D view.
+        mouse_anchor = None
 
         # --- Main loop: handle events, then redraw ------------------------
         while running:
             # Recomputed every frame because the window can be resized.
-            layout = window.layout(screen.get_size())
+            layout = window.layout(screen.get_size(), first_person)
             for event in pygame.event.get():
                 # Window resized (different events depending on the platform
                 # and Pygame version, so all of them are handled): the
@@ -272,7 +275,7 @@ def run() -> None:
                 ):
                     if screen.get_size() != _window_size():
                         screen = pygame.Surface(_window_size(), pygame.SRCALPHA)
-                    layout = window.layout(screen.get_size())
+                    layout = window.layout(screen.get_size(), first_person)
 
                 # Quit: window close button (the "Sair" button is below).
                 elif event.type == pygame.QUIT:
@@ -364,12 +367,15 @@ def run() -> None:
                 ):
                     pass
 
-                # Left click: warnings box, buttons, or start panning.
+                # Left click: message boxes, buttons, or start panning.
                 elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                     if window.warning_rect and window.warning_rect.collidepoint(
                         event.pos
                     ):
                         show_warnings = False  # clicking the box closes it
+                        continue
+                    if window.error_rect and window.error_rect.collidepoint(event.pos):
+                        error_message = None
                         continue
                     if layout.exit_button.collidepoint(event.pos):  # "Sair"
                         running = False
@@ -377,6 +383,7 @@ def run() -> None:
                     if room is not None and layout.view_button.collidepoint(event.pos):
                         # "Primeira pessoa" / "Voltar": switch views.
                         first_person = not first_person
+                        layout = window.layout(screen.get_size(), first_person)
                         editor.cancel_drag()
                         drag_mode = None
                         rotate_hold = None
@@ -509,7 +516,13 @@ def run() -> None:
             # Captured mouse: look around by as much as it moved, and keep
             # it pinned on the centre of the view.
             if mouse_locked and pygame.key.get_focused():
-                _mouse_look(walker, layout.room_area.center)
+                if mouse_anchor == layout.room_area.center:
+                    _mouse_look(walker, mouse_anchor)
+                else:
+                    # Just captured, or the view changed size: moving the
+                    # mouse to the new centre must not turn the camera.
+                    mouse_anchor = layout.room_area.center
+                    pygame.mouse.set_pos(mouse_anchor)
 
             # Q / E held down: one more step each time the interval passes.
             if rotate_hold is not None:

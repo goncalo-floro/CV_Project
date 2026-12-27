@@ -72,9 +72,7 @@ class PipelinePanel:
         """``lights``: the room's ``PlacedLight`` objects."""
         theme.box(screen, rect, theme.SURFACE_COLOR, 12)
         padding = px(12)
-        self._all_lights_rect = draw_all_lights_button(
-            screen, rect, theme.font("body"), lights
-        )
+        self._all_lights_rect = draw_all_lights_button(screen, rect, lights)
         bottom = rect.bottom - padding
         if self._all_lights_rect is not None:
             bottom = self._all_lights_rect.top - padding

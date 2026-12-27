@@ -31,7 +31,8 @@ from .pipeline_panel import PipelinePanel
 from .gl_view import GLRenderer
 from .lux_legend import LuxLegend
 from .room_view import FurnitureView
-from .sidebar import SELECTED_COLOR, Sidebar
+from .sidebar import Sidebar
+from .theme import HIGHLIGHT_COLOR as SELECTED_COLOR
 
 
 # Works both as ``python src/main.py`` and as ``python -m src.main``.

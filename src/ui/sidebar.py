@@ -10,10 +10,10 @@ dragged into the room the same way to place a light.
 
 Bottom part (only while something is selected): for a piece, its name,
 its rotation in degrees and the button to delete it; for a light, its
-name, how it is mounted, its on / off switch, and +/- buttons for its flux (lm), colour
-temperature (K) and height, then the delete button. At the very bottom, when
-the room has lights, a button switches them all (also in first person, see
-``pipeline_panel``).
+name, how it is mounted, its on / off switch, and +/- buttons for its flux
+(lm), colour temperature (K) and height, then the delete button. At the very
+bottom, when the room has lights, a button switches them all (also in first
+person, see ``pipeline_panel``).
 """
 
 from __future__ import annotations
@@ -23,6 +23,9 @@ from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import pygame
+
+from . import theme
+from .theme import px
 
 if __package__ and __package__.startswith("src."):
     from ..scene.luminaires import (
@@ -52,32 +55,9 @@ if TYPE_CHECKING:
     from src.scene.furniture import PlacedFurniture
 
 
-SIDEBAR_COLOR = (33, 38, 48)
-CARD_COLOR = (44, 51, 64)
-CARD_HOVER_COLOR = (56, 65, 82)
-THUMBNAIL_BACKGROUND = (62, 72, 90)
-TEXT_COLOR = (232, 236, 242)
-SUBTITLE_COLOR = (165, 176, 191)
-DELETE_COLOR = (150, 57, 62)
-DELETE_HOVER_COLOR = (185, 71, 77)
-SELECTED_COLOR = (238, 190, 92)
-SCROLLBAR_COLOR = (82, 94, 114)
-ON_COLOR = (90, 200, 120)
-OFF_COLOR = (82, 94, 114)
-
-CARD_HEIGHT = 56
-CARD_GAP = 6
-THUMBNAIL_SIZE = 46
-_PADDING = 12
-_LIST_TOP = 42  # where the card list starts, below the title
-_SCROLLBAR_WIDTH = 4
-_SELECTION_HEIGHT = 74  # height of the bottom part when a piece is selected
-_HEADER_HEIGHT = 26  # the "Luminárias" title inside the list
-_ADJUST_ROW = 26  # one "Fluxo  800 lm  [-] [+]" row of a selected light
-_SWITCH_SIZE = (30, 16)
-ALL_LIGHTS_HEIGHT = 46  # the "Desligar todas as luzes" button and its gap
-_NOTE_HEIGHT = 16  # the warning line under a selected light's name
-NOTE_COLOR = (238, 190, 92)
+THUMBNAIL_SIZE = 46  # before scaling, like every size passed to ``px``
+_THUMBNAIL_PIXELS = 184  # pictures are drawn once this large, then reduced
+_ROW_STEP = 28  # one "Fluxo  800 lm  [-] [+]" row of a selected light
 _MOUNT_NAMES = {"ceiling": "teto", "floor": "chão", "furniture": "em móvel"}
 
 
@@ -89,16 +69,14 @@ class Sidebar:
     ) -> None:
         self.models = list(models)
         self.presets = list(presets)
-        self.title_font = pygame.font.Font(None, 24)
-        self.body_font = pygame.font.Font(None, 19)
-        self.small_font = pygame.font.Font(None, 16)
         self.scroll = 0  # pixels the card list is scrolled down
-        self._thumbnails: Dict[str, pygame.Surface] = {
-            model.id: render_thumbnail(model, THUMBNAIL_SIZE) for model in self.models
-        }
-        self._icons: Dict[str, pygame.Surface] = {
-            preset.id: render_light_icon(preset, THUMBNAIL_SIZE) for preset in self.presets
-        }
+        # Card pictures at full size, and reduced to the current scale.
+        self._pictures: Dict[object, pygame.Surface] = {}
+        for model in self.models:
+            self._pictures[id(model)] = render_thumbnail(model, _THUMBNAIL_PIXELS)
+        for preset in self.presets:
+            self._pictures[id(preset)] = render_light_icon(preset, _THUMBNAIL_PIXELS)
+        self._reduced: Dict[object, pygame.Surface] = {}
         # Filled by draw(): where each card and button is on screen.
         self._cards: List[Tuple[pygame.Rect, Union[FurnitureModel, LightPreset]]] = []
         self._delete_rect: Optional[pygame.Rect] = None
@@ -106,6 +84,12 @@ class Sidebar:
         self._switch_rect: Optional[pygame.Rect] = None
         self._all_lights_rect: Optional[pygame.Rect] = None
         self._list_rect = pygame.Rect(0, 0, 0, 0)
+
+    def hide(self) -> None:
+        """Forget the clickable areas (the sidebar is not on screen)."""
+        self._cards = []
+        self._adjust_rects = []
+        self._delete_rect = self._switch_rect = self._all_lights_rect = None
 
     # --- Hit testing (uses the rectangles of the last draw) ---------------
 
@@ -147,7 +131,7 @@ class Sidebar:
 
         The upper limit depends on the list height, so it is applied in draw().
         """
-        self.scroll = max(0, self.scroll - steps * (CARD_HEIGHT + CARD_GAP))
+        self.scroll = max(0, self.scroll - steps * px(62))
 
     # --- Drawing -----------------------------------------------------------
 
@@ -161,39 +145,38 @@ class Sidebar:
     ) -> None:
         """``note``: a warning shown under a selected light's name;
         ``lights``: the room's lights, for the button that switches them all."""
-        pygame.draw.rect(screen, SIDEBAR_COLOR, rect, border_radius=12)
-        screen.blit(
-            self.title_font.render("Mobiliário", True, TEXT_COLOR),
-            (rect.left + _PADDING, rect.top + 14),
+        self.hide()
+        theme.box(screen, rect, theme.SURFACE_COLOR, 12)
+        padding = px(12)
+        theme.text(
+            screen, "Mobiliário", "heading", theme.TEXT_COLOR,
+            midleft=(rect.left + padding, rect.top + px(22)),
         )
 
-        bottom = rect.bottom - _PADDING
-        self._delete_rect = None
-        self._adjust_rects = []
-        self._switch_rect = None
-        self._all_lights_rect = draw_all_lights_button(screen, rect, self.body_font, lights)
+        # From the bottom up: the button of all the lights, the selection
+        # and, in the space that is left, the list of cards.
+        bottom = rect.bottom - padding
+        self._all_lights_rect = draw_all_lights_button(screen, rect, lights)
         if self._all_lights_rect is not None:
-            bottom -= ALL_LIGHTS_HEIGHT
+            bottom = self._all_lights_rect.top - px(8)
         if selected is not None:
-            height = _selection_height(selected) + (_NOTE_HEIGHT if note else 0)
-            bottom -= height
-            area = pygame.Rect(rect.left, bottom + _PADDING, rect.width, height)
-            if isinstance(selected, PlacedLight):
-                self._draw_light_selection(screen, area, selected, note)
-            else:
-                self._draw_selection(screen, area, selected)
+            height = self._selection_height(selected, note)
+            box = pygame.Rect(
+                rect.left + px(8), bottom - height, rect.width - 2 * px(8), height
+            )
+            self._draw_selection(screen, box, selected, note)
+            bottom = box.top - px(8)
 
+        top = rect.top + px(42)
         self._list_rect = pygame.Rect(
-            rect.left + _PADDING,
-            rect.top + _LIST_TOP,
-            rect.width - 2 * _PADDING,
-            max(0, bottom - rect.top - _LIST_TOP),
+            rect.left + padding, top, rect.width - 2 * padding, max(0, bottom - top)
         )
         self._draw_cards(screen)
 
     def _draw_cards(self, screen: pygame.Surface) -> None:
         area = self._list_rect
-        step = CARD_HEIGHT + CARD_GAP
+        card_height, gap = px(56), px(6)
+        step = card_height + gap
         # Furniture cards, then the "Luminárias" title and the light cards:
         # (offset from the top of the list, entry).
         entries: List[Tuple[int, object]] = [
@@ -202,214 +185,156 @@ class Sidebar:
         top = len(self.models) * step
         if self.presets:
             entries.append((top, "Luminárias"))
-            top += _HEADER_HEIGHT
+            top += px(32)
             entries += [(top + index * step, preset) for index, preset in enumerate(self.presets)]
             top += len(self.presets) * step
-        content_height = max(0, top - CARD_GAP)
+        content_height = max(0, top - gap)
         overflow = max(0, content_height - area.height)
         self.scroll = max(0, min(self.scroll, overflow))
-        if not self.models and not self.presets:
-            screen.blit(
-                self.small_font.render("Catálogo vazio.", True, SUBTITLE_COLOR),
-                area.topleft,
-            )
 
         # Leave room for the scrollbar when the list does not fit.
-        card_width = area.width - (_SCROLLBAR_WIDTH + 4 if overflow else 0)
-        mouse = pygame.mouse.get_pos()
+        card_width = area.width - (px(8) if overflow else 0)
         previous_clip = screen.get_clip()
-        screen.set_clip(area)
-        self._cards = []
-        for offset, model in entries:
-            if isinstance(model, str):  # the "Luminárias" title
-                screen.blit(
-                    self.title_font.render(model, True, TEXT_COLOR),
-                    (area.left, area.top + offset - self.scroll + 6),
-                )
-                continue
+        screen.set_clip(area.clip(previous_clip))
+        if not entries:
+            theme.text(
+                screen, "Catálogo vazio.", "small", theme.MUTED_COLOR, topleft=area.topleft
+            )
+        for offset, entry in entries:
             card = pygame.Rect(
-                area.left, area.top + offset - self.scroll, card_width, CARD_HEIGHT
+                area.left, area.top + offset - self.scroll, card_width, card_height
             )
             if card.bottom < area.top or card.top > area.bottom:
                 continue
-            self._cards.append((card, model))
-            hovered = card.collidepoint(mouse) and area.collidepoint(mouse)
-            pygame.draw.rect(
-                screen, CARD_HOVER_COLOR if hovered else CARD_COLOR, card, border_radius=6
-            )
-            if isinstance(model, LightPreset):
-                self._draw_light_card(screen, card, model)
+            if isinstance(entry, str):  # the "Luminárias" title
+                theme.text(
+                    screen, entry, "heading", theme.TEXT_COLOR,
+                    midleft=(card.left, card.top + px(16)),
+                )
                 continue
-            thumbnail = self._thumbnails[model.id]
-            screen.blit(thumbnail, (card.left + 5, card.centery - THUMBNAIL_SIZE // 2))
-            text_left = card.left + THUMBNAIL_SIZE + 12
-            text_width = card.right - text_left - 6
-            screen.blit(
-                self.body_font.render(
-                    _fit(self.body_font, model.name, text_width), True, TEXT_COLOR
-                ),
-                (text_left, card.top + 13),
-            )
-            width, depth, height = model.size
-            screen.blit(
-                self.small_font.render(
-                    "{:.2f} x {:.2f} x {:.2f} m".format(width, depth, height),
-                    True,
-                    SUBTITLE_COLOR,
-                ),
-                (text_left, card.top + 32),
-            )
+            self._cards.append((card, entry))
+            self._draw_card(screen, card, entry)
         screen.set_clip(previous_clip)
+        theme.scrollbar(screen, area, content_height, self.scroll)
 
-        if overflow:
-            # Thumb size = visible fraction of the list; position = how far
-            # down it is scrolled.
-            thumb_height = max(24, area.height * area.height // content_height)
-            thumb_top = area.top + (area.height - thumb_height) * self.scroll // overflow
-            pygame.draw.rect(
-                screen,
-                SCROLLBAR_COLOR,
-                pygame.Rect(
-                    area.right - _SCROLLBAR_WIDTH, thumb_top, _SCROLLBAR_WIDTH, thumb_height
-                ),
-                border_radius=2,
-            )
-
-    def _draw_light_card(
-        self, screen: pygame.Surface, card: pygame.Rect, preset: LightPreset
-    ) -> None:
-        screen.blit(self._icons[preset.id], (card.left + 5, card.centery - THUMBNAIL_SIZE // 2))
-        text_left = card.left + THUMBNAIL_SIZE + 12
-        text_width = card.right - text_left - 6
-        screen.blit(
-            self.body_font.render(_fit(self.body_font, preset.name, text_width), True, TEXT_COLOR),
-            (text_left, card.top + 13),
-        )
-        details = "{:.0f} lm  {:.0f} K  {}".format(
-            preset.flux_lm, preset.kelvin, _MOUNT_NAMES[preset.mount]
-        )
-        screen.blit(
-            self.small_font.render(
-                _fit(self.small_font, details, text_width), True, SUBTITLE_COLOR
-            ),
-            (text_left, card.top + 32),
-        )
-
-    def _draw_light_selection(
+    def _draw_card(
         self,
         screen: pygame.Surface,
-        rect: pygame.Rect,
-        light: PlacedLight,
-        note: Optional[str] = None,
+        card: pygame.Rect,
+        entry: Union[FurnitureModel, LightPreset],
     ) -> None:
-        """Name and mount, one row per value with -/+ buttons, then "Apagar"."""
-        left = rect.left + _PADDING
-        width = rect.width - 2 * _PADDING
-        pygame.draw.line(screen, CARD_COLOR, (left, rect.top), (left + width, rect.top), 2)
-        mount = self.small_font.render(_MOUNT_NAMES[light.mount], True, SUBTITLE_COLOR)
-        screen.blit(mount, (left + width - mount.get_width(), rect.top + 12))
-        screen.blit(
-            self.body_font.render(
-                _fit(self.body_font, light.preset.name, width - mount.get_width() - 8),
-                True,
-                SELECTED_COLOR,
-            ),
-            (left, rect.top + 10),
-        )
-        top = rect.top + 34
-        if note:
-            screen.blit(
-                self.small_font.render(_fit(self.small_font, note, width), True, NOTE_COLOR),
-                (left, top - 2),
+        """Picture, name and size (or, for a light, flux, colour and mount)."""
+        over = theme.hovered(card, self._list_rect)
+        theme.box(screen, card, theme.CARD_HOVER_COLOR if over else theme.CARD_COLOR, 8)
+        if isinstance(entry, LightPreset):
+            details = "{:.0f} lm · {:.0f} K · {}".format(
+                entry.flux_lm, entry.kelvin, _MOUNT_NAMES[entry.mount]
             )
-            top += _NOTE_HEIGHT
-        # The switch, right above the lumens; the whole row can be clicked.
-        row = pygame.Rect(left, top, width, 22)
-        self._switch_rect = row
-        screen.blit(self.small_font.render("Luz", True, SUBTITLE_COLOR), (left, top + 6))
-        state = self.body_font.render("Ligada" if light.on else "Desligada", True, TEXT_COLOR)
-        screen.blit(state, (left + width - 60 - state.get_width(), top + 4))
-        draw_switch(screen, row.right, row.centery, light.on)
-        top += _ADJUST_ROW
-        for label, value, what in _light_rows(light):
-            screen.blit(self.small_font.render(label, True, SUBTITLE_COLOR), (left, top + 6))
-            minus = pygame.Rect(left + width - 52, top, 24, 22)
-            plus = pygame.Rect(left + width - 24, top, 24, 22)
-            text = self.body_font.render(value, True, TEXT_COLOR)
-            screen.blit(text, (minus.left - 8 - text.get_width(), top + 4))
-            self._button(screen, minus, "-", CARD_COLOR, CARD_HOVER_COLOR)
-            self._button(screen, plus, "+", CARD_COLOR, CARD_HOVER_COLOR)
-            self._adjust_rects += [(minus, (what, -1)), (plus, (what, 1))]
-            top += _ADJUST_ROW
-        self._delete_rect = pygame.Rect(left, top + 4, width, 30)
-        self._button(screen, self._delete_rect, "Apagar", DELETE_COLOR, DELETE_HOVER_COLOR)
+        else:
+            details = "{:.2f} × {:.2f} × {:.2f} m".format(*entry.size)
+        size = px(THUMBNAIL_SIZE)
+        tile = pygame.Rect(card.left + px(5), card.centery - size // 2, size, size)
+        theme.box(screen, tile, theme.TILE_COLOR, 6)
+        screen.blit(self._picture(entry, size), tile)
+        left = tile.right + px(9)
+        width = card.right - left - px(6)
+        theme.text(
+            screen, theme.fit(entry.name, "body", width), "body", theme.TEXT_COLOR,
+            midleft=(left, card.top + px(19)),
+        )
+        theme.text(
+            screen, theme.fit(details, "small", width), "small", theme.MUTED_COLOR,
+            midleft=(left, card.top + px(38)),
+        )
+
+    def _picture(self, entry: object, size: int) -> pygame.Surface:
+        """The entry's picture, ``size`` pixels wide."""
+        picture = self._reduced.get(id(entry))
+        if picture is None or picture.get_width() != size:
+            picture = pygame.transform.smoothscale(self._pictures[id(entry)], (size, size))
+            self._reduced[id(entry)] = picture
+        return picture
+
+    def _selection_height(
+        self, selected: Union[PlacedFurniture, PlacedLight], note: Optional[str]
+    ) -> int:
+        """Height of the box drawn by :meth:`_draw_selection`."""
+        rows = 0
+        if isinstance(selected, PlacedLight):
+            rows = 1 + len(_light_rows(selected))
+        return px(36) + (px(18) if note else 0) + rows * px(_ROW_STEP) + px(4 + 30 + 8)
 
     def _draw_selection(
-        self, screen: pygame.Surface, rect: pygame.Rect, selected: PlacedFurniture
+        self,
+        screen: pygame.Surface,
+        box: pygame.Rect,
+        selected: Union[PlacedFurniture, PlacedLight],
+        note: Optional[str],
     ) -> None:
-        left = rect.left + _PADDING
-        width = rect.width - 2 * _PADDING
-        pygame.draw.line(screen, CARD_COLOR, (left, rect.top), (left + width, rect.top), 2)
-        # Rotation on the right, the name in the space left of it.
-        angle = self.body_font.render(
-            "{:.0f}°".format(degrees(selected.rotation) % 360), True, SUBTITLE_COLOR
+        """Name (and rotation or mount), a light's values, then "Apagar"."""
+        theme.box(screen, box, theme.CARD_COLOR, 8)
+        style = (theme.CARD_HOVER_COLOR, theme.OFF_COLOR)
+        left, right = box.left + px(8), box.right - px(8)
+        if isinstance(selected, PlacedLight):
+            name, detail = selected.preset.name, _MOUNT_NAMES[selected.mount]
+        else:
+            name = selected.model.name
+            detail = "{:.0f}°".format(degrees(selected.rotation) % 360)
+        centre_y = box.top + px(18)
+        shown = theme.text(
+            screen, detail, "small", theme.MUTED_COLOR, midright=(right, centre_y)
         )
-        screen.blit(angle, (left + width - angle.get_width(), rect.top + 10))
-        name_width = width - angle.get_width() - 8
-        screen.blit(
-            self.body_font.render(
-                _fit(self.body_font, selected.model.name, name_width), True, SELECTED_COLOR
-            ),
-            (left, rect.top + 10),
+        theme.text(
+            screen, theme.fit(name, "strong", shown.left - left - px(8)), "strong",
+            theme.HIGHLIGHT_COLOR, midleft=(left, centre_y),
         )
-        self._delete_rect = pygame.Rect(left, rect.top + 32, width, 30)
-        self._button(screen, self._delete_rect, "Apagar", DELETE_COLOR, DELETE_HOVER_COLOR)
-
-    def _button(self, screen, rect, label, color, hover_color) -> None:
-        hovered = rect.collidepoint(pygame.mouse.get_pos())
-        pygame.draw.rect(screen, hover_color if hovered else color, rect, border_radius=6)
-        image = self.body_font.render(label, True, TEXT_COLOR)
-        screen.blit(image, image.get_rect(center=rect.center))
-
-
-def _fit(font: pygame.font.Font, text: str, width: int) -> str:
-    """Shorten ``text`` with "..." until it fits in ``width`` pixels."""
-    if font.size(text)[0] <= width:
-        return text
-    while text and font.size(text + "...")[0] > width:
-        text = text[:-1]
-    return text + "..."
-
-
-def draw_switch(screen: pygame.Surface, right: int, centre_y: int, on: bool) -> None:
-    """Small on / off switch ending at ``right`` (knob right = on)."""
-    width, height = _SWITCH_SIZE
-    track = pygame.Rect(right - width, centre_y - height // 2, width, height)
-    pygame.draw.rect(screen, ON_COLOR if on else OFF_COLOR, track, border_radius=height // 2)
-    radius = height // 2 - 2
-    knob_x = track.right - radius - 3 if on else track.left + radius + 3
-    pygame.draw.circle(screen, TEXT_COLOR, (knob_x, track.centery), radius)
+        top = box.top + px(36)
+        if note:
+            theme.text(
+                screen, theme.fit(note, "small", right - left), "small",
+                theme.HIGHLIGHT_COLOR, midleft=(left, top + px(4)),
+            )
+            top += px(18)
+        if isinstance(selected, PlacedLight):
+            # The switch, right above the lumens; the whole row can be clicked.
+            row = pygame.Rect(left, top, right - left, px(_ROW_STEP))
+            self._switch_rect = row
+            theme.hovered(row)
+            theme.text(
+                screen, "Ligada" if selected.on else "Desligada", "body",
+                theme.TEXT_COLOR, midleft=(left, row.centery),
+            )
+            theme.switch(screen, right, row.centery, selected.on)
+            top = row.bottom
+            for label, value, what in _light_rows(selected):
+                centre_y = top + px(_ROW_STEP) // 2
+                minus, plus = theme.step_buttons(screen, right, centre_y, style)
+                self._adjust_rects += [(minus, (what, -1)), (plus, (what, 1))]
+                theme.text(
+                    screen, label, "small", theme.MUTED_COLOR, midleft=(left, centre_y)
+                )
+                theme.text(
+                    screen, value, "body", theme.TEXT_COLOR,
+                    midright=(minus.left - px(8), centre_y),
+                )
+                top += px(_ROW_STEP)
+        self._delete_rect = pygame.Rect(left, top + px(4), right - left, px(30))
+        theme.button(screen, self._delete_rect, "Apagar", theme.DANGER)
 
 
 def draw_all_lights_button(
-    screen: pygame.Surface,
-    panel: pygame.Rect,
-    font: pygame.font.Font,
-    lights: Sequence[PlacedLight],
+    screen: pygame.Surface, panel: pygame.Rect, lights: Sequence[PlacedLight]
 ) -> Optional[pygame.Rect]:
     """The button at the bottom of ``panel`` that switches every light;
     returns where it is (``None``: the room has no lights)."""
     if not lights:
         return None
+    margin, height = px(8), px(32)
     rect = pygame.Rect(
-        panel.left + _PADDING, panel.bottom - _PADDING - 30, panel.width - 2 * _PADDING, 30
+        panel.left + margin, panel.bottom - margin - height, panel.width - 2 * margin, height
     )
-    hovered = pygame.mouse.get_visible() and rect.collidepoint(pygame.mouse.get_pos())
-    pygame.draw.rect(screen, CARD_HOVER_COLOR if hovered else CARD_COLOR, rect, border_radius=6)
     any_on = any(light.on for light in lights)
-    text = "Desligar todas as luzes" if any_on else "Ligar todas as luzes"
-    label = font.render(text, True, TEXT_COLOR)
-    screen.blit(label, label.get_rect(center=rect.center))
+    theme.button(screen, rect, "Desligar todas as luzes" if any_on else "Ligar todas as luzes")
     return rect
 
 
@@ -424,42 +349,52 @@ def _light_rows(light: PlacedLight) -> List[Tuple[str, str, str]]:
     return rows
 
 
-def _selection_height(selected) -> int:
-    """Height of the bottom part for ``selected`` (a piece or a light)."""
-    if isinstance(selected, PlacedLight):
-        return 34 + (1 + len(_light_rows(selected))) * _ADJUST_ROW + 38
-    return _SELECTION_HEIGHT
-
-
 def render_light_icon(preset: LightPreset, size: int) -> pygame.Surface:
     """Small picture of a light card: a bulb in the light's colour, a cone
     for a spot or rays for a point light, and the ceiling or the floor."""
-    surface = pygame.Surface((size, size))
-    surface.fill(THUMBNAIL_BACKGROUND)
+    surface = _empty_picture(size)
     color = tuple(int(round(255 * c ** (1 / 2.2))) for c in light_color(preset.kelvin))
     line = (150, 160, 178)
-    cx = size // 2
+    unit = size / 46  # the picture is described on a 46 x 46 grid
+    width = max(1, round(2 * unit))
+
+    def at(x: float, y: float) -> Tuple[float, float]:
+        return x * unit, y * unit
+
     if preset.mount == CEILING:
-        pygame.draw.line(surface, line, (4, 6), (size - 5, 6), 2)
-        bulb = (cx, 11)
+        pygame.draw.line(surface, line, at(6, 7), at(40, 7), width)
+        bulb = (23, 12)
     else:
-        pygame.draw.line(surface, line, (6, size - 6), (size - 7, size - 6), 2)
-        pygame.draw.line(surface, line, (cx, size - 6), (cx, size // 2), 2)
-        bulb = (cx, size // 2 - 4)
+        pygame.draw.line(surface, line, at(8, 39), at(38, 39), width)
+        pygame.draw.line(surface, line, at(23, 39), at(23, 23), width)
+        bulb = (23, 19)
     if preset.kind == SPOT:
-        spread = 16
         pygame.draw.polygon(
             surface,
             tuple(c // 2 + 20 for c in color),
-            [bulb, (bulb[0] - spread, size - 8), (bulb[0] + spread, size - 8)],
+            [at(*bulb), at(bulb[0] - 15, 38), at(bulb[0] + 15, 38)],
         )
     else:
         for index in range(8):
-            angle = index * pi / 4
-            start = (bulb[0] + 7 * cos(angle), bulb[1] + 7 * sin(angle))
-            end = (bulb[0] + 12 * cos(angle), bulb[1] + 12 * sin(angle))
-            pygame.draw.line(surface, color, start, end, 2)
-    pygame.draw.circle(surface, color, bulb, 5)
+            x, y = cos(index * pi / 4), sin(index * pi / 4)
+            if preset.mount == CEILING and y < -0.1:
+                continue  # these rays would cross the ceiling
+            pygame.draw.line(
+                surface,
+                color,
+                at(bulb[0] + 8 * x, bulb[1] + 8 * y),
+                at(bulb[0] + 13 * x, bulb[1] + 13 * y),
+                width,
+            )
+    pygame.draw.circle(surface, color, at(*bulb), 5 * unit)
+    return surface
+
+
+def _empty_picture(size: int) -> pygame.Surface:
+    """Transparent, but already the tile's colour so that reducing the
+    picture gives clean edges."""
+    surface = pygame.Surface((size, size), pygame.SRCALPHA)
+    surface.fill((*theme.TILE_COLOR, 0))
     return surface
 
 
@@ -470,8 +405,7 @@ def render_thumbnail(model: FurnitureModel, size: int) -> pygame.Surface:
     the model 45 degrees around Z, tilt it 30 degrees towards the viewer,
     scale it to fit, and draw its triangles from the farthest to the nearest.
     """
-    surface = pygame.Surface((size, size))
-    surface.fill(THUMBNAIL_BACKGROUND)
+    surface = _empty_picture(size)
     yaw, pitch = np.radians(-35), np.radians(30)
     cz, sz = np.cos(yaw), np.sin(yaw)
     cx, sx = np.cos(pitch), np.sin(pitch)
@@ -481,7 +415,7 @@ def render_thumbnail(model: FurnitureModel, size: int) -> pygame.Surface:
     points = model.vertices @ (tilt @ around_z).T
 
     low, high = points[:, :2].min(axis=0), points[:, :2].max(axis=0)
-    scale = (size - 10) / max(high - low)
+    scale = size * 0.8 / max(high - low)
     center = (low + high) / 2
     screen_x = size / 2 + (points[:, 0] - center[0]) * scale
     screen_y = size / 2 - (points[:, 1] - center[1]) * scale
@@ -502,6 +436,6 @@ def render_thumbnail(model: FurnitureModel, size: int) -> pygame.Surface:
         if model.face_alpha[index] < 255:
             # Glass: mix with the background instead of covering it.
             a = model.face_alpha[index] / 255
-            color = tuple(int(c * a + b * (1 - a)) for c, b in zip(color, THUMBNAIL_BACKGROUND))
+            color = tuple(int(c * a + b * (1 - a)) for c, b in zip(color, theme.TILE_COLOR))
         pygame.draw.polygon(surface, color, triangle)
     return surface

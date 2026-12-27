@@ -56,6 +56,7 @@ CV_Project/
 │   │   ├── shadows/            # Shadow maps (spot, pontual em atlas 3×2, sol, PCF)
 │   │   ├── gbuffer/            # G-buffer: texturas, shaders e vista de depuração
 │   │   ├── gpu_scene.py        # Sala e mobília na GPU
+│   │   ├── polygon.py          # Triângulos da planta (chão e teto)
 │   │   ├── shadow_pass.py      # Fase "Shadow maps"
 │   │   ├── gbuffer_pass.py     # Fase "G-buffer"
 │   │   ├── material.py         # Material PBR (glTF metallic-roughness)
@@ -203,6 +204,10 @@ sombra. As exteriores estão fechadas, porque não se pode sair da casa. As
 interiores abrem sozinhas, para o lado oposto ao da pessoa, quando ela se
 aproxima, e fecham quando se afasta ([src/scene/doors.py](src/scene/doors.py));
 a folha não tem colisão. No editor e no mapa de lux estão todas abertas.
+
+Pelas janelas vê-se um relvado que continua para lá da planta e se esbate no céu. A cor
+acompanha a hora, a casa faz-lhe sombra e à noite recebe a luz das lâmpadas que sai pelas
+janelas. É só imagem: não faz sombra nem conta para o mapa de lux.
 
 Em cada frame corre a pipeline de [src/rendering/pipeline.py](src/rendering/pipeline.py)
 (Shadow maps → G-buffer → Luminárias → PBR shading → Blending). O mapa de lux não faz

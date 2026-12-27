@@ -67,7 +67,7 @@ if TYPE_CHECKING:
 
 # Direction *towards* the light (from above, slightly to one side).
 LIGHT_DIRECTION = (-0.45, -0.55, 0.7)
-VIEW_BACKGROUND = (33, 38, 48)  # behind the room (same as the window panel)
+VIEW_BACKGROUND = (45, 41, 37)  # behind the room (same as the window panel)
 PLAYER_ALPHA = 110  # opacity of the person's disc
 _LIFT = 0.003  # metres: lines on the floor are drawn this far above it
 

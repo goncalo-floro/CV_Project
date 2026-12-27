@@ -46,6 +46,7 @@ CV_Project/
 │   │   └── errors.py     # Erros de importação
 │   ├── scene/
 │   │   ├── catalog.py    # Leitura do catálogo e dos modelos glTF (Trimesh)
+│   │   ├── doors.py      # Portas interiores que abrem na primeira pessoa
 │   │   ├── furniture.py  # Móveis colocados e caixas de colisão
 │   │   ├── luminaires.py # Luzes colocadas (teto, chão, num móvel) e regras
 │   │   ├── luminaire_models.py # Modelos 3D das luminárias
@@ -198,8 +199,10 @@ O corpo é um círculo de 25 cm de raio: não atravessa paredes nem móveis e
 desliza ao longo deles.
 
 As portas são desenhadas com as medidas do DXF (aro, folha e puxador) e fazem
-sombra. As exteriores estão fechadas, porque não se pode sair da casa; as
-interiores estão abertas e passa-se por elas (a folha aberta não tem colisão).
+sombra. As exteriores estão fechadas, porque não se pode sair da casa. As
+interiores abrem sozinhas, para o lado oposto ao da pessoa, quando ela se
+aproxima, e fecham quando se afasta ([src/scene/doors.py](src/scene/doors.py));
+a folha não tem colisão. No editor e no mapa de lux estão todas abertas.
 
 Em cada frame corre a pipeline de [src/rendering/pipeline.py](src/rendering/pipeline.py)
 (Shadow maps → G-buffer → Luminárias → PBR shading → Blending). O mapa de lux não faz

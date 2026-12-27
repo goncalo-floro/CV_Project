@@ -55,8 +55,10 @@ from .room_view import (
 )
 
 if __package__ and __package__.startswith("src."):
+    from ..rendering.polygon import triangulate
     from ..scene.luminaire_models import LuminairePart, group_matrices, luminaire_parts
 else:
+    from rendering.polygon import triangulate
     from scene.luminaire_models import LuminairePart, group_matrices, luminaire_parts
 
 if TYPE_CHECKING:
@@ -225,7 +227,7 @@ class _RoomMeshes:
         ):
             if len(ids) >= 3:
                 polygon = points[ids]
-                triangles = polygon[_triangulate(polygon[:, :2])].reshape(-1, 3)
+                triangles = polygon[triangulate(polygon[:, :2])].reshape(-1, 3)
                 opaque.append(_vertices(triangles, up, color, 255))
 
         lift = np.array((0.0, 0.0, _LIFT))
@@ -741,49 +743,3 @@ def _line(points: np.ndarray, color: Sequence[int]) -> np.ndarray:
 
 def _stack(parts: List[np.ndarray], width: int) -> np.ndarray:
     return np.vstack(parts) if parts else np.zeros((0, width))
-
-
-def _triangulate(polygon: np.ndarray) -> np.ndarray:
-    """Ear clipping: ``(T, 3)`` indices of triangles covering a simple polygon.
-
-    A corner is an "ear" when it is convex and no other corner lies inside
-    the triangle it makes with its two neighbours; cutting it off leaves a
-    smaller simple polygon. Repeating that until three corners are left
-    triangulates any simple polygon, convex or not, in O(n^2).
-    """
-    count = len(polygon)
-    x, y = polygon[:, 0], polygon[:, 1]
-    area = np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y)
-    sign = 1.0 if area > 0 else -1.0  # counter-clockwise: convex = left turn
-
-    def cross(o, a, b) -> float:
-        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
-
-    remaining = list(range(count))
-    triangles = []
-    guard = 0
-    while len(remaining) > 3 and guard < count * count:
-        guard += 1
-        for position in range(len(remaining)):
-            previous = remaining[position - 1]
-            current = remaining[position]
-            following = remaining[(position + 1) % len(remaining)]
-            a, b, c = polygon[previous], polygon[current], polygon[following]
-            if sign * cross(a, b, c) <= 1e-12:
-                continue  # reflex (or flat) corner: not an ear
-            if any(
-                sign * cross(a, b, polygon[other]) >= 0
-                and sign * cross(b, c, polygon[other]) >= 0
-                and sign * cross(c, a, polygon[other]) >= 0
-                for other in remaining
-                if other not in (previous, current, following)
-            ):
-                continue  # another corner inside: cutting would overlap
-            triangles.append((previous, current, following))
-            remaining.pop(position)
-            break
-        else:
-            break  # degenerate polygon: stop rather than loop forever
-    if len(remaining) == 3:
-        triangles.append(tuple(remaining))
-    return np.array(triangles, dtype=np.int64).reshape(-1, 3)

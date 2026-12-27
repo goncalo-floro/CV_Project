@@ -41,6 +41,7 @@ import moderngl
 import numpy as np
 
 from .material import BLEND, Material
+from .polygon import triangulate
 
 if __package__ and __package__.startswith("src."):
     from ..scene.catalog import load_detailed_parts
@@ -503,6 +504,20 @@ class QuadBuilder:
         self.quad([(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0)], (0, 0, -1))
         self.quad([(x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)], (0, 0, 1))
 
+    def prism(self, outline: np.ndarray, low: float, high: float) -> None:
+        """Closed slab with the shape of ``outline`` (``(N, 2)`` corners of a
+        simple polygon, in either direction)."""
+        x, y = outline[:, 0], outline[:, 1]
+        if np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y) < 0:
+            outline = outline[::-1]  # counter-clockwise from now on
+        top = [self._index(np.array((*p, high))) for p in outline]
+        bottom = [self._index(np.array((*p, low))) for p in outline]
+        for a, b, c in triangulate(outline):
+            self.faces += [(top[a], top[b], top[c]), (bottom[a], bottom[c], bottom[b])]
+        for i in range(len(outline)):
+            j = (i + 1) % len(outline)
+            self.faces += [(bottom[i], bottom[j], top[j]), (bottom[i], top[j], top[i])]
+
     def upload(self, ctx: moderngl.Context, color: Vec3, opaque: bool = True) -> GpuMesh:
         """Upload every quad in one colour; ``opaque=False`` makes it glass
         (drawn, but not a shadow caster)."""
@@ -532,9 +547,10 @@ def _room_objects(ctx: moderngl.Context, room, ceiling: bool) -> List[SceneObjec
     normals = room.interior_normals
     height = room.wall_height
 
-    (ox0, oy0), (ox1, oy1) = outer.min(axis=0), outer.max(axis=0)
+    # Both slabs follow the walls: in a house that is not a rectangle they
+    # must not stick out of the house.
     floor = QuadBuilder()
-    floor.box((ox0, oy0, -FLOOR_THICKNESS), (ox1, oy1, 0.0))
+    floor.prism(outer, -FLOOR_THICKNESS, 0.0)
     objects.append(
         SceneObject(
             "floor", floor.upload(ctx, FLOOR_COLOR), glm.mat4(1.0),
@@ -543,7 +559,7 @@ def _room_objects(ctx: moderngl.Context, room, ceiling: bool) -> List[SceneObjec
     )
     if ceiling:
         top = QuadBuilder()
-        top.box((ox0, oy0, height), (ox1, oy1, height + FLOOR_THICKNESS))
+        top.prism(outer, height, height + FLOOR_THICKNESS)
         objects.append(
             SceneObject(
                 "ceiling", top.upload(ctx, CEILING_COLOR), glm.mat4(1.0),

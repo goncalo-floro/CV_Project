@@ -8,8 +8,8 @@ transparent surface (:meth:`MainWindow.draw`) that is laid over it.
 Layout of the window, from top to bottom:
 
 * header: title, name of the open file, "Abrir projeto", "Mapa de lux"
-  (editor only), "Primeira pessoa" (or "Voltar" in first-person mode), the
-  button that hides / shows the side panel, and "Sair";
+  (editor only), "Primeira pessoa" (or "Voltar" in first-person mode) and
+  the button that hides / shows the side panel;
 * the 3D room view, with the room summary, the messages (last error,
   import warnings) and the lux legend laid over it; on its right, the
   furniture sidebar (see ``sidebar``), or in first-person mode the render
@@ -97,7 +97,6 @@ class WindowLayout:
     lux_button: pygame.Rect  # "Mapa de lux" (editor only)
     view_button: pygame.Rect  # "Primeira pessoa" / "Voltar"
     sidebar_button: pygame.Rect  # hides / shows the side panel
-    exit_button: pygame.Rect
     compact: bool  # header buttons without labels
     title_area: pygame.Rect  # what the buttons leave free in the header
     room_area: pygame.Rect  # the 3D view
@@ -149,7 +148,7 @@ class MainWindow:
         labels = [] if first_person else ["Abrir projeto", "Mapa de lux"]
         labels.append(_view_label(first_person))
         labelled = sum(theme.button_width(label) + gap for label in labels)
-        icons = 2 * (button_height + gap)  # side panel and "Sair"
+        icons = button_height + gap  # side panel
         compact = labelled + icons + px(150) > width - 2 * margin
         right = width - margin
         top = (header_height - button_height) // 2
@@ -162,7 +161,6 @@ class MainWindow:
             right = rect.left - gap
             return rect
 
-        exit_button = place()
         sidebar_button = place()
         view_button = place(labels[-1])
         lux_button = _NOWHERE if first_person else place(labels[1])
@@ -193,7 +191,6 @@ class MainWindow:
             lux_button,
             view_button,
             sidebar_button,
-            exit_button,
             compact,
             title_area,
             room_area,
@@ -430,7 +427,6 @@ class MainWindow:
                 True,
             ),
             (layout.sidebar_button, panel_label, "sidebar", theme.NEUTRAL, True, False),
-            (layout.exit_button, "Sair", "close", theme.QUIET_DANGER, True, False),
         ]
         for rect, label, icon, style, enabled, labelled in buttons:
             if not rect.width:

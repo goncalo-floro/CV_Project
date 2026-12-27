@@ -184,7 +184,7 @@ def run() -> None:
 
     Controls: left drag pans, right drag orbits, the mouse wheel zooms and
     ``R`` resets the view. The "Abrir projeto" button opens a file dialog
-    to load another DXF; the "Sair" button (or closing the window) quits.
+    to load another DXF; closing the window quits.
 
     Furniture: drag a card from the sidebar into the room to place a piece;
     click a piece to select it and drag it to move it; ``Q`` / ``E``
@@ -279,7 +279,7 @@ def run() -> None:
                         screen = pygame.Surface(_window_size(), pygame.SRCALPHA)
                     layout = window.layout(screen.get_size(), first_person)
 
-                # Quit: window close button (the "Sair" button is below).
+                # Quit: window close button.
                 elif event.type == pygame.QUIT:
                     running = False
 
@@ -389,9 +389,6 @@ def run() -> None:
                         window.toggle_sidebar(screen.get_size())
                         layout = window.layout(screen.get_size(), first_person)
                         continue
-                    if layout.exit_button.collidepoint(event.pos):  # "Sair"
-                        running = False
-                        break
                     if room is not None and layout.view_button.collidepoint(event.pos):
                         # "Primeira pessoa" / "Voltar": switch views.
                         first_person = not first_person

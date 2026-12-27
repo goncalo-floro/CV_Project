@@ -155,7 +155,7 @@ A barra lateral mostra os objetos de [models/catalog.json](models/catalog.json).
 | Apagar | `Delete`, ou o botão "Apagar" |
 | Desselecionar | Clicar num sítio vazio |
 | Cortar paredes | `C` alterna as paredes viradas para a câmara entre 0.30 m e a altura total |
-| Esconder / mostrar a barra lateral | `Tab`, ou o botão ao lado de "Sair" (começa escondida em janelas estreitas) |
+| Esconder / mostrar a barra lateral | `Tab`, ou o último botão do topo (começa escondida em janelas estreitas) |
 | Mapa de lux | Botão "Mapa de lux" ou `L` (ver [Mapa de lux](#mapa-de-lux)) |
 
 Cada móvel tem uma **caixa de colisão**: a caixa envolvente do modelo, rodada

@@ -454,6 +454,7 @@ def run() -> None:
                         rotate_hold = None
                         if first_person:
                             walker.enter(editor.layout)
+                            editor.layout.doors.reset(walker.player)
                         # The mouse is captured on entering first person
                         # and given back on leaving it.
                         mouse_locked = first_person
@@ -639,6 +640,7 @@ def run() -> None:
                     running_key,
                     editor.layout,
                 )
+                editor.layout.doors.update(walker.player, seconds)
                 daylight = daylight_for(sun, room)
                 image = pipeline.run(
                     Frame(
@@ -650,6 +652,7 @@ def run() -> None:
                         shadow_lights(editor.layout.lights, room),
                         editor.layout.lights,
                         daylight=daylight,
+                        doors=editor.layout.doors.openness,
                     )
                 )
                 if not isinstance(image, moderngl.Texture):

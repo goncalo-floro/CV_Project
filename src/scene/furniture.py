@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Iterable, List, Optional, Sequence, Tuple
 import numpy as np
 
 from .catalog import FurnitureModel
+from .doors import InteriorDoors
 
 if TYPE_CHECKING:
     from src.room_input.models import InteriorWall, RoomPlan
@@ -126,6 +127,7 @@ class FurnitureLayout:
         self._partition_solids = [
             piece for wall in room.interior_walls for piece in _solid_pieces(wall)
         ]
+        self.doors = InteriorDoors(room)
         self.player = Player()
         self.spawn_player()
 

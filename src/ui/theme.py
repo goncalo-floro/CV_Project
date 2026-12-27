@@ -21,27 +21,28 @@ import pygame
 
 Color = Tuple[int, ...]
 
-# Colours as (red, green, blue), 0-255.
-BACKGROUND_COLOR = (18, 21, 28)
-SURFACE_COLOR = (28, 32, 42)
-CARD_COLOR = (40, 46, 59)
-CARD_HOVER_COLOR = (54, 62, 79)
-TILE_COLOR = (58, 67, 85)  # behind the thumbnails
-OVERLAY_COLOR = (16, 19, 26, 220)  # boxes laid over the 3D view
-TEXT_COLOR = (234, 238, 245)
-MUTED_COLOR = (163, 174, 191)
-DISABLED_COLOR = (112, 122, 139)
-ACCENT_COLOR = (58, 110, 222)
-ACCENT_HOVER_COLOR = (78, 130, 240)
+# Colours as (red, green, blue), 0-255: warm darks, linen, terracotta, brass
+# and sage, like the materials of a room.
+BACKGROUND_COLOR = (27, 24, 22)
+SURFACE_COLOR = (38, 34, 31)
+CARD_COLOR = (52, 47, 42)
+CARD_HOVER_COLOR = (69, 62, 55)
+TILE_COLOR = (88, 79, 70)  # behind the thumbnails
+OVERLAY_COLOR = (24, 21, 19, 225)  # boxes laid over the 3D view
+TEXT_COLOR = (244, 238, 229)
+MUTED_COLOR = (184, 172, 157)
+DISABLED_COLOR = (128, 118, 106)
+ACCENT_COLOR = (176, 88, 56)
+ACCENT_HOVER_COLOR = (196, 104, 70)
 HIGHLIGHT_COLOR = (238, 190, 92)  # selection and notes
-LUX_COLOR = (178, 104, 30)
-LUX_HOVER_COLOR = (200, 122, 44)
-DANGER_COLOR = (142, 52, 58)
-DANGER_HOVER_COLOR = (180, 66, 73)
+LUX_COLOR = (138, 100, 32)
+LUX_HOVER_COLOR = (160, 118, 42)
+DANGER_COLOR = (140, 46, 48)
+DANGER_HOVER_COLOR = (172, 60, 62)
 WARNING_COLOR = (104, 77, 25)
 ERROR_TEXT_COLOR = (240, 120, 120)
-ON_COLOR = (90, 200, 120)
-OFF_COLOR = (84, 95, 115)
+ON_COLOR = (136, 176, 112)
+OFF_COLOR = (104, 94, 84)
 
 # Button styles: (colour, colour under the mouse).
 NEUTRAL = (CARD_COLOR, CARD_HOVER_COLOR)

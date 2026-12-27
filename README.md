@@ -190,6 +190,10 @@ O botão **Primeira pessoa** põe-nos nessa posição, à altura dos olhos
 O corpo é um círculo de 25 cm de raio: não atravessa paredes nem móveis e
 desliza ao longo deles.
 
+As portas são desenhadas com as medidas do DXF (aro, folha e puxador) e fazem
+sombra. As exteriores estão fechadas, porque não se pode sair da casa; as
+interiores estão abertas e passa-se por elas (a folha aberta não tem colisão).
+
 Em cada frame corre a pipeline de [src/rendering/pipeline.py](src/rendering/pipeline.py)
 (Shadow maps → G-buffer → Luminárias → PBR shading → Blending). O mapa de lux não faz
 parte desta pipeline: só serve no editor. Com a fase PBR desligada, a imagem da vista é

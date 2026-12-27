@@ -6,9 +6,10 @@ implementar" for the placeholders, "desligada" when switched off) and,
 once implemented, the time it took in the last frame, or its error in red
 if it failed. The G-buffer row also names the attachment shown (key G).
 Under a pass, each of its ``settings()`` gets a line with "-" / "+".
-At the bottom, a button switches every light on / off.
 Below the list, a note says what the view shows: the G-buffer debug view,
-or the simple ModernGL preview when the pipeline produced no image.
+or the simple ModernGL preview when the pipeline produced no image. When
+all this does not fit, it scrolls with the mouse wheel.
+At the bottom, a button switches every light on / off.
 """
 
 from __future__ import annotations
@@ -17,52 +18,49 @@ from typing import TYPE_CHECKING, Any, Callable, List, Optional, Sequence, Tuple
 
 import pygame
 
-from .sidebar import (
-    CARD_COLOR,
-    CARD_HOVER_COLOR,
-    ON_COLOR,
-    SELECTED_COLOR,
-    SIDEBAR_COLOR,
-    SUBTITLE_COLOR,
-    TEXT_COLOR,
-    draw_all_lights_button,
-    draw_switch,
-)
+from . import theme
+from .sidebar import draw_all_lights_button
+from .theme import px
 
 if TYPE_CHECKING:
     from src.rendering.pipeline import RenderPipeline
-
-
-DISABLED_TEXT_COLOR = (120, 130, 146)
-ERROR_TEXT_COLOR = (235, 110, 110)
-_PADDING = 12
-_ROW_HEIGHT = 46
-_SWITCH_SIZE = (30, 16)
-_SETTING_HEIGHT = 22
-_BUTTON_SIZE = 18
 
 
 class PipelinePanel:
     """Draws the list of pipeline passes and remembers where each row is."""
 
     def __init__(self) -> None:
-        self.title_font = pygame.font.Font(None, 24)
-        self.body_font = pygame.font.Font(None, 19)
-        self.small_font = pygame.font.Font(None, 16)
+        self.scroll = 0  # pixels the list is scrolled down
+        self._list_rect = pygame.Rect(0, 0, 0, 0)
         self._rows: List[Tuple[pygame.Rect, int]] = []  # (row, pass index)
         self._buttons: List[Tuple[pygame.Rect, Callable[[], None]]] = []
         self._all_lights_rect: Optional[pygame.Rect] = None
+
+    def hide(self) -> None:
+        """Forget the clickable areas (the panel is not on screen)."""
+        self._rows = []
+        self._buttons = []
+        self._all_lights_rect = None
 
     def all_lights_button_at(self, pos: Tuple[int, int]) -> bool:
         """Whether ``pos`` is on the button that switches every light."""
         return self._all_lights_rect is not None and self._all_lights_rect.collidepoint(pos)
 
     def button_at(self, pos: Tuple[int, int]) -> Optional[Callable[[], None]]:
+        """What the "-" / "+" button under ``pos`` does, if there is one."""
+        if not self._list_rect.collidepoint(pos):
+            return None
         return next((action for rect, action in self._buttons if rect.collidepoint(pos)), None)
 
     def pass_at(self, pos: Tuple[int, int]) -> Optional[int]:
         """Index of the pass whose row is under ``pos``, if any."""
+        if not self._list_rect.collidepoint(pos):
+            return None
         return next((index for rect, index in self._rows if rect.collidepoint(pos)), None)
+
+    def scroll_by(self, steps: int) -> None:
+        """Scroll the list (wheel up = positive); limited in draw()."""
+        self.scroll = max(0, self.scroll - steps * px(46))
 
     def draw(
         self,
@@ -72,98 +70,123 @@ class PipelinePanel:
         lights: Sequence[Any] = (),
     ) -> None:
         """``lights``: the room's ``PlacedLight`` objects."""
-        pygame.draw.rect(screen, SIDEBAR_COLOR, rect, border_radius=12)
-        self._all_lights_rect = draw_all_lights_button(screen, rect, self.body_font, lights)
-        left = rect.left + _PADDING
-        width = rect.width - 2 * _PADDING
-        screen.blit(
-            self.title_font.render("Pipeline", True, TEXT_COLOR), (left, rect.top + 14)
+        theme.box(screen, rect, theme.SURFACE_COLOR, 12)
+        padding = px(12)
+        self._all_lights_rect = draw_all_lights_button(
+            screen, rect, theme.font("body"), lights
+        )
+        bottom = rect.bottom - padding
+        if self._all_lights_rect is not None:
+            bottom = self._all_lights_rect.top - padding
+        theme.text(
+            screen, "Pipeline", "heading", theme.TEXT_COLOR,
+            midleft=(rect.left + padding, rect.top + px(22)),
         )
 
+        list_top = rect.top + px(42)
+        area = pygame.Rect(
+            rect.left + padding, list_top, rect.width - 2 * padding, max(0, bottom - list_top)
+        )
+        self._list_rect = area
+        content = self._content_height(pipeline)
+        overflow = max(0, content - area.height)
+        self.scroll = max(0, min(self.scroll, overflow))
+        width = area.width - (px(8) if overflow else 0)
+
+        previous_clip = screen.get_clip()
+        screen.set_clip(area.clip(previous_clip))
+        self._draw_list(screen, area, width, pipeline)
+        screen.set_clip(previous_clip)
+        theme.scrollbar(screen, area, content, self.scroll)
+
+    def _content_height(self, pipeline: RenderPipeline) -> int:
+        """Height of everything :meth:`_draw_list` draws."""
+        height = 0
+        for render_pass in pipeline.passes:
+            height += px(44) + px(6)
+            settings = render_pass.settings() if render_pass.enabled else ()
+            if settings:
+                height += len(settings) * px(26) + px(6)
+        return height + len(_image_note(pipeline)) * theme.font("small").get_linesize()
+
+    def _draw_list(
+        self,
+        screen: pygame.Surface,
+        area: pygame.Rect,
+        width: int,
+        pipeline: RenderPipeline,
+    ) -> None:
         reports = {report.name: report for report in pipeline.last_reports}
-        # No hover while the mouse is captured by the first-person view.
-        mouse = pygame.mouse.get_pos() if pygame.mouse.get_visible() else (-1, -1)
-        top = rect.top + 42
+        left, top = area.left, area.top - self.scroll
         self._rows = []
         self._buttons = []
         for index, render_pass in enumerate(pipeline.passes):
-            row = pygame.Rect(left, top, width, _ROW_HEIGHT - 6)
+            row = pygame.Rect(left, top, width, px(44))
             self._rows.append((row, index))
-            hovered = row.collidepoint(mouse)
-            pygame.draw.rect(
-                screen, CARD_HOVER_COLOR if hovered else CARD_COLOR, row, border_radius=6
-            )
+            over = theme.hovered(row, area)
+            theme.box(screen, row, theme.CARD_HOVER_COLOR if over else theme.CARD_COLOR, 8)
             enabled = render_pass.enabled
-            screen.blit(
-                self.body_font.render(
-                    "{}. {}".format(index + 1, render_pass.name),
-                    True,
-                    TEXT_COLOR if enabled else DISABLED_TEXT_COLOR,
-                ),
-                (row.left + 8, row.top + 6),
-            )
             if not enabled:
-                state, color = "desligada", DISABLED_TEXT_COLOR
+                state, color = "desligada", theme.DISABLED_COLOR
             elif not render_pass.implemented:
-                state, color = "por implementar", SELECTED_COLOR
+                state, color = "por implementar", theme.HIGHLIGHT_COLOR
             else:
                 report = reports.get(render_pass.name)
                 if report is not None and report.error:
-                    state, color = "erro: {}".format(report.error), ERROR_TEXT_COLOR
+                    state, color = "erro: {}".format(report.error), theme.ERROR_TEXT_COLOR
                 else:
                     milliseconds = report.milliseconds if report else 0.0
-                    state, color = "{:.1f} ms".format(milliseconds), ON_COLOR
+                    state, color = "{:.1f} ms".format(milliseconds), theme.ON_COLOR
                     if getattr(render_pass, "has_debug_view", False):
                         state += "   Vista: {}".format(pipeline.debug_mode_name)
             # Leave room for the switch on the right.
-            state = self._fit(state, row.width - 16 - _SWITCH_SIZE[0] - 8)
-            screen.blit(
-                self.small_font.render(state, True, color), (row.left + 8, row.top + 23)
+            text_left = row.left + px(10)
+            text_width = row.width - px(10) - px(30) - px(16)
+            name = "{}. {}".format(index + 1, render_pass.name)
+            theme.text(
+                screen, theme.fit(name, "body", text_width), "body",
+                theme.TEXT_COLOR if enabled else theme.DISABLED_COLOR,
+                midleft=(text_left, row.top + px(14)),
             )
-            self._draw_switch(screen, row, enabled)
-            top += _ROW_HEIGHT
-            if enabled:
-                for setting in render_pass.settings():
-                    self._draw_setting(screen, left, top, width, setting, mouse)
-                    top += _SETTING_HEIGHT
-                if render_pass.settings():
-                    top += 6
-
-        if pipeline.last_image_is_debug_view:
-            lines = (
-                "Imagem atual: G-buffer ({})".format(pipeline.debug_mode_name),
-                "G: mudar a vista",
+            theme.text(
+                screen, theme.fit(state, "small", text_width), "small", color,
+                midleft=(text_left, row.top + px(31)),
             )
-        elif not pipeline.last_image_is_pipeline:
-            lines = ("Imagem atual: pré-visualização", "(ModernGL), sem a pipeline.")
-        else:
-            lines = ()
-        for line in lines:
-            screen.blit(self.small_font.render(line, True, SUBTITLE_COLOR), (left, top + 4))
-            top += 16
+            theme.switch(screen, row.right - px(8), row.centery, enabled)
+            top += px(44) + px(6)
 
-    def _fit(self, text: str, width: int) -> str:
-        """``text`` cut short with "…" so it fits in ``width`` pixels."""
-        if self.small_font.size(text)[0] <= width:
-            return text
-        while text and self.small_font.size(text + "…")[0] > width:
-            text = text[:-1]
-        return text + "…"
+            settings = render_pass.settings() if enabled else ()
+            for setting in settings:
+                centre_y = top + px(11)
+                minus, plus = theme.step_buttons(
+                    screen, left + width - px(8), centre_y, clip=area
+                )
+                self._buttons += [(minus, setting.decrease), (plus, setting.increase)]
+                content = "{}: {}".format(setting.label, setting.value())
+                theme.text(
+                    screen,
+                    theme.fit(content, "small", minus.left - text_left - px(6)),
+                    "small", theme.MUTED_COLOR, midleft=(text_left, centre_y),
+                )
+                top += px(26)
+            if settings:
+                top += px(6)
 
-    def _draw_setting(self, screen, left: int, top: int, width: int, setting, mouse) -> None:
-        text = "{}: {}".format(setting.label, setting.value())
-        screen.blit(self.small_font.render(text, True, SUBTITLE_COLOR), (left + 16, top + 4))
-        plus = pygame.Rect(left + width - 8 - _BUTTON_SIZE, top, _BUTTON_SIZE, _BUTTON_SIZE)
-        minus = plus.move(-(_BUTTON_SIZE + 4), 0)
-        for rect, label, action in ((minus, "-", setting.decrease), (plus, "+", setting.increase)):
-            hovered = rect.collidepoint(mouse)
-            pygame.draw.rect(
-                screen, CARD_HOVER_COLOR if hovered else CARD_COLOR, rect, border_radius=4
+        for line in _image_note(pipeline):
+            theme.text(
+                screen, theme.fit(line, "small", width), "small", theme.MUTED_COLOR,
+                topleft=(left, top),
             )
-            glyph = self.body_font.render(label, True, TEXT_COLOR)
-            screen.blit(glyph, glyph.get_rect(center=rect.center))
-            self._buttons.append((rect, action))
+            top += theme.font("small").get_linesize()
 
-    def _draw_switch(self, screen: pygame.Surface, row: pygame.Rect, on: bool) -> None:
-        """Small on / off switch at the right of a row (knob right = on)."""
-        draw_switch(screen, row.right - 8, row.centery, on)
+
+def _image_note(pipeline: RenderPipeline) -> Tuple[str, ...]:
+    """What the view shows, when it is not the pipeline's final image."""
+    if pipeline.last_image_is_debug_view:
+        return (
+            "Imagem atual: G-buffer ({})".format(pipeline.debug_mode_name),
+            "G: mudar a vista",
+        )
+    if not pipeline.last_image_is_pipeline:
+        return ("Imagem atual: pré-visualização", "(ModernGL), sem a pipeline.")
+    return ()

@@ -497,7 +497,10 @@ def run() -> None:
                 # Wheel: ``event.y`` is +1 per notch up (zoom in), -1 down.
                 elif event.type == pygame.MOUSEWHEEL:
                     if first_person:
-                        pass
+                        if not mouse_locked and layout.sidebar.collidepoint(
+                            pygame.mouse.get_pos()
+                        ):
+                            window.pipeline_panel.scroll_by(event.y)
                     elif layout.sidebar.collidepoint(pygame.mouse.get_pos()):
                         window.sidebar.scroll_by(event.y)  # scroll the catalogue
                     else:

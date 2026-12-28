@@ -26,7 +26,7 @@ nothing but the 3D view.
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Sequence, Tuple
+from typing import List, Optional, Sequence, Tuple, Union
 
 import pygame
 
@@ -50,6 +50,7 @@ if __package__ and __package__.startswith("src."):
     from ..rendering.lux_map import LuxGrid, LuxMapPass
     from ..rendering.pipeline import RenderPipeline
     from ..room_input import RoomPlan
+    from ..scene.doors import InteriorDoor
     from ..scene.luminaires import PlacedLight
     from ..scene.sun import SunSettings
 else:
@@ -57,6 +58,7 @@ else:
     from rendering.lux_map import LuxGrid, LuxMapPass
     from rendering.pipeline import RenderPipeline
     from room_input import RoomPlan
+    from scene.doors import InteriorDoor
     from scene.luminaires import PlacedLight
     from scene.sun import SunSettings
 
@@ -91,6 +93,7 @@ _WALK_CONTROLS = (
     ("Clique na vista", "prender o rato"),
     ("Shift", "correr"),
     ("Clique numa luz", "ligar / desligar"),
+    ("Clique numa porta", "abrir / fechar"),
     ("F", "ecrã inteiro"),
     ("G", "vista G-buffer"),
     ("Tab", "painel"),
@@ -249,7 +252,7 @@ class MainWindow:
         lux: Optional[LuxGrid] = None,
         sun: Optional[SunSettings] = None,
         daylight: Optional[Daylight] = None,
-        aimed_light: Optional[PlacedLight] = None,
+        aimed: Optional[Union[PlacedLight, InteriorDoor]] = None,
     ) -> None:
         """Draw the 2D interface of one frame (everything but the 3D view,
         whose rectangle is left transparent; see :meth:`draw_view`).
@@ -273,7 +276,7 @@ class MainWindow:
             sun: The sun's settings (clock in first person, path in the
                 editor).
             daylight: What that sun gives in this frame.
-            aimed_light: In first person, the light a click would switch.
+            aimed: In first person, the light or door a click would switch.
         """
         layout = self.layout(screen.get_size(), first_person is not None)
         if self.fullscreen:
@@ -311,7 +314,7 @@ class MainWindow:
                 self._draw_label(
                     screen, area, area.centery, "Clica na vista para controlar a câmara"
                 )
-            self._draw_aim(screen, area, mouse_locked, aimed_light)
+            self._draw_aim(screen, area, mouse_locked, aimed)
         if room is not None and first_person is None and lux is not None:
             self.lux_legend.draw(screen, area, lux)
         else:
@@ -409,18 +412,21 @@ class MainWindow:
         screen: pygame.Surface,
         area: pygame.Rect,
         mouse_locked: bool,
-        light: Optional[PlacedLight],
+        aimed: Optional[Union[PlacedLight, InteriorDoor]],
     ) -> None:
         """First person: a small dot where the captured mouse points, and
-        what a click does when that is a light."""
-        color = theme.HIGHLIGHT_COLOR if light is not None else theme.TEXT_COLOR
+        what a click does when that is a light or a door."""
+        color = theme.HIGHLIGHT_COLOR if aimed is not None else theme.TEXT_COLOR
         if mouse_locked:
             pygame.draw.circle(screen, theme.OVERLAY_COLOR[:3], area.center, px(4))
             pygame.draw.circle(
-                screen, color, area.center, px(6 if light is not None else 3), px(2)
+                screen, color, area.center, px(6 if aimed is not None else 3), px(2)
             )
-        if light is not None:
-            text = "Clica para {}: {}".format("desligar" if light.on else "ligar", light.preset.name)
+        if aimed is not None:
+            if isinstance(aimed, InteriorDoor):
+                text = "Clica para {} a porta".format("fechar" if aimed.is_open else "abrir")
+            else:
+                text = "Clica para {}: {}".format("desligar" if aimed.on else "ligar", aimed.preset.name)
             self._draw_label(screen, area, area.bottom - px(40), text, color)
 
     def _draw_label(

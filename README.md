@@ -46,7 +46,7 @@ CV_Project/
 │   │   └── errors.py     # Erros de importação
 │   ├── scene/
 │   │   ├── catalog.py    # Leitura do catálogo e dos modelos glTF (Trimesh)
-│   │   ├── doors.py      # Portas interiores que abrem na primeira pessoa
+│   │   ├── doors.py      # Portas interiores, abertas e fechadas na primeira pessoa
 │   │   ├── furniture.py  # Móveis colocados e caixas de colisão
 │   │   ├── luminaires.py # Luzes colocadas (teto, chão, num móvel) e regras
 │   │   ├── luminaire_models.py # Modelos 3D das luminárias
@@ -192,6 +192,7 @@ O botão **Primeira pessoa** põe-nos nessa posição, à altura dos olhos
 | Prender o rato outra vez | Clicar na vista |
 | Mudar a hora do sol | `Q` / `E`: 15 minutos por toque, continua com a tecla carregada (ver [Sol](#sol)) |
 | Ligar / desligar uma luz | Clicar nela (com o rato preso, a mira do centro) |
+| Abrir / fechar uma porta interior | Clicar nela, da mesma maneira e a qualquer distância |
 | Esconder / mostrar o painel da pipeline | `Tab`; se não couber na janela, a roda do rato percorre-o |
 | Ecrã inteiro, só com a vista | `F`, ou o botão no topo; `Esc` para sair |
 | Mudar a vista do G-buffer | `G` (Albedo → Normal → Posição → Profundidade → Material) |
@@ -201,9 +202,11 @@ desliza ao longo deles.
 
 As portas são desenhadas com as medidas do DXF (aro, folha e puxador) e fazem
 sombra. As exteriores estão fechadas, porque não se pode sair da casa. As
-interiores abrem sozinhas, para o lado oposto ao da pessoa, quando ela se
-aproxima, e fecham quando se afasta ([src/scene/doors.py](src/scene/doors.py));
-a folha não tem colisão. No editor e no mapa de lux estão todas abertas.
+interiores começam fechadas e ficam como a pessoa as deixar, para se ver a luz que
+passa de uma sala para a outra ([src/scene/doors.py](src/scene/doors.py)). Abrem só para
+o lado do arco desenhado na planta, a zona onde não se podem pôr móveis. A folha não
+atravessa a pessoa: se lhe tocar, espera que ela se desvie. No editor e no mapa de lux
+estão todas abertas.
 
 Pelas janelas vê-se um relvado que continua para lá da planta e se esbate no céu. A cor
 acompanha a hora, a casa faz-lhe sombra e à noite recebe a luz das lâmpadas que sai pelas

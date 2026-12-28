@@ -77,7 +77,7 @@ class Frame:
     luminaires: Sequence[Any] = ()
     # Sun and sky (``rendering.daylight.Daylight``); ``None``: lamps only.
     daylight: Optional[Any] = None
-    # How open each door between rooms is, -1 to 1 (``scene.doors``);
+    # How open each door between rooms is, 0 to 1 (``scene.doors``);
     # ``None``: all open, as the editor draws them.
     doors: Optional[Sequence[float]] = None
 

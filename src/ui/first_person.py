@@ -30,6 +30,7 @@ else:
     from scene.furniture import Player
 
 if TYPE_CHECKING:
+    from src.scene.doors import InteriorDoor
     from src.scene.furniture import FurnitureLayout
     from src.scene.luminaires import PlacedLight
 
@@ -41,6 +42,7 @@ LOOK_SPEED = 0.004  # radians per pixel of mouse movement
 FIELD_OF_VIEW = 70.0  # vertical, in degrees
 NEAR_PLANE = 0.05  # metres: anything closer to the eye is cut away
 FAR_PLANE = 200.0
+_HANDLE_REACH = 0.08  # from the middle of a door's leaf to its handles
 _MAX_PITCH = radians(80)
 _START_PITCH = radians(-15)  # looking slightly down when entering
 
@@ -76,7 +78,8 @@ class FirstPersonCamera:
         """Move ``forward`` / ``right`` (each -1, 0 or 1) for ``seconds``.
 
         Movement is horizontal (looking up or down does not make you fly)
-        and stopped by walls and furniture, sliding along them.
+        and stopped by walls, furniture and the leaves of the doors, sliding
+        along them.
         """
         if forward == 0 and right == 0:
             return
@@ -89,11 +92,13 @@ class FirstPersonCamera:
         dy = (forward * fy - right * fx) * speed
         for step_x, step_y in ((dx, dy), (dx, 0.0), (0.0, dy)):
             x, y = player.x + step_x, player.y + step_y
-            if layout.can_stand(x, y, player.radius):
+            if layout.can_stand(x, y, player.radius) and not layout.doors.block(
+                player.x, player.y, x, y
+            ):
                 player.x, player.y = x, y
                 return
 
-    # --- Pointing at a light -------------------------------------------------
+    # --- Pointing at a light or a door -------------------------------------------------
 
     def ray(self, pos: Tuple[int, int], area: pygame.Rect) -> Optional[np.ndarray]:
         """Unit vector from the eyes through the window pixel ``pos``."""
@@ -128,6 +133,38 @@ class FirstPersonCamera:
             distance = _ray_box(eye, ray, corners.min(axis=0), corners.max(axis=0))
             if distance is not None and distance < limit:
                 nearest, limit = light, distance
+        return nearest
+
+    def door_at(
+        self,
+        pos: Tuple[int, int],
+        area: pygame.Rect,
+        doors: Sequence[InteriorDoor],
+        surface: Optional[Sequence[float]] = None,
+    ) -> Optional[InteriorDoor]:
+        """The nearest door whose leaf is under the pixel ``pos``;
+        ``surface`` as in :meth:`light_at`."""
+        ray = self.ray(pos, area)
+        if ray is None:
+            return None
+        eye = np.asarray(self.eye)
+        limit = np.inf if surface is None else np.linalg.norm(np.asarray(surface) - eye) + 0.01
+        nearest = None
+        for door in doors:
+            if not door.has_leaf:
+                continue
+            # Seen from the leaf: x along it, y across, both from the hinge.
+            x, y, angle = door.pose(door.openness)
+            c, s = cos(angle), sin(angle)
+            turn = np.array(((c, s, 0.0), (-s, c, 0.0), (0.0, 0.0, 1.0)))
+            distance = _ray_box(
+                turn @ (eye - (x, y, 0.0)),
+                turn @ ray,
+                np.array((0.0, -_HANDLE_REACH, door.bottom)),
+                np.array((door.width, _HANDLE_REACH, door.top)),
+            )
+            if distance is not None and distance < limit:
+                nearest, limit = door, distance
         return nearest
 
     # --- Matrices ----------------------------------------------------------

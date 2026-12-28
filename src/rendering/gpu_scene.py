@@ -33,7 +33,6 @@ World convention: metres, Z up, floor at z = 0.
 """
 
 from dataclasses import dataclass
-from math import atan2, pi
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import glm
@@ -45,8 +44,10 @@ from .polygon import triangulate
 
 if __package__ and __package__.startswith("src."):
     from ..scene.catalog import load_detailed_parts
+    from ..scene.doors import FRAME_LINING, FRAME_RELIEF, InteriorDoor, InteriorDoors, has_leaf
 else:
     from scene.catalog import load_detailed_parts
+    from scene.doors import FRAME_LINING, FRAME_RELIEF, InteriorDoor, InteriorDoors, has_leaf
 
 Vec3 = Tuple[float, float, float]
 
@@ -58,8 +59,6 @@ DOOR_COLOR = (0.30, 0.17, 0.09)
 DOOR_FRAME_COLOR = (0.37, 0.23, 0.13)
 DOOR_HANDLE_COLOR = (0.55, 0.51, 0.44)
 DOOR_LEAF_THICKNESS = 0.04
-DOOR_FRAME_LINING = 0.03  # how far a frame goes into the opening
-DOOR_FRAME_RELIEF = 0.015  # how far it sticks out of both wall faces
 FLOOR_THICKNESS = 0.05  # the floor is a thin closed slab under z = 0
 GROUND_COLOR = (0.17, 0.25, 0.09)  # grass
 GROUND_Z = -FLOOR_THICKNESS  # the ground outside, one small step down
@@ -662,13 +661,13 @@ class _DoorBuilder:
             return
         along, out = (b - a) / length, across / thickness
         for door in openings:
-            if not _has_leaf(door, height):
+            if not has_leaf(door, height):
                 continue
             top = min(door.top, height)
             origin = a + along * door.start  # the corner of the opening
-            faces = (-DOOR_FRAME_RELIEF, thickness + DOOR_FRAME_RELIEF)
-            inside, outside = DOOR_FRAME_LINING, -self._TRIM
-            head = top - DOOR_FRAME_LINING
+            faces = (-FRAME_RELIEF, thickness + FRAME_RELIEF)
+            inside, outside = FRAME_LINING, -self._TRIM
+            head = top - FRAME_LINING
             for sides in ((outside, inside), (door.width - inside, door.width - outside)):
                 _oriented_box(self.frames, origin, along, out, sides, faces, (door.sill, head))
             _oriented_box(
@@ -698,15 +697,6 @@ class _DoorBuilder:
         ]
 
 
-def _has_leaf(door, height: float) -> bool:
-    """Whether ``door`` is a door, and large enough for a frame and a leaf."""
-    return (
-        door.kind == "door"
-        and door.width > 4 * DOOR_FRAME_LINING
-        and min(door.top, height) - door.sill >= 0.5
-    )
-
-
 def _add_leaf(
     leaves: QuadBuilder,
     handles: QuadBuilder,
@@ -720,7 +710,7 @@ def _add_leaf(
     """The leaf of an opening that starts at ``origin`` and goes along
     ``along``, inside its frame, with a handle on both sides."""
     half = DOOR_LEAF_THICKNESS / 2
-    start, end = DOOR_FRAME_LINING, opening_width - DOOR_FRAME_LINING
+    start, end = FRAME_LINING, opening_width - FRAME_LINING
     _oriented_box(leaves, origin, along, out, (start, end), (-half, half), (bottom, top))
     edge, z = end - 0.07, bottom + min(1.0, (top - bottom) / 2)
     for side in (out, -out):
@@ -737,21 +727,12 @@ class _HingedDoor:
     """The moving leaf of one door between rooms."""
 
     index: int  # among all the doors of the interior walls
-    hinge: Tuple[float, float]  # where the opening starts, mid-wall
-    normal: Tuple[float, float]  # of the wall: the side of openness 1
-    offset: float  # how far an open leaf stands from the middle of the wall
-    closed_angle: float  # direction of the wall, radians
+    door: InteriorDoor
     object: SceneObject
 
     def matrix(self, openness: float) -> glm.mat4:
-        """Closed (0) or turned up to 90 degrees to either side (1, -1),
-        slower at the ends. It also slides to that face of the wall, so
-        that the open leaf is not inside the frame."""
-        part = openness * abs(openness) * (3 - 2 * abs(openness))
-        x, y = (h + n * self.offset * part for h, n in zip(self.hinge, self.normal))
-        return glm.translate(glm.vec3(x, y, 0.0)) * glm.rotate(
-            self.closed_angle + part * pi / 2, glm.vec3(0, 0, 1)
-        )
+        x, y, angle = self.door.pose(openness)
+        return glm.translate(glm.vec3(x, y, 0.0)) * glm.rotate(angle, glm.vec3(0, 0, 1))
 
 
 def _hinged_doors(ctx: moderngl.Context, room) -> List[_HingedDoor]:
@@ -761,16 +742,9 @@ def _hinged_doors(ctx: moderngl.Context, room) -> List[_HingedDoor]:
     meshes: Dict[tuple, GpuMesh] = {}
     x_axis, y_axis = np.array((1.0, 0.0)), np.array((0.0, 1.0))
     material = Material(metallic=0.0, roughness=0.5, name="door")
-    index = -1
-    for wall in room.interior_walls:
-        # Just inside the frame's face, so that an open leaf clears it.
-        offset = wall.thickness / 2 + DOOR_FRAME_RELIEF - DOOR_FRAME_LINING
-        for door in wall.doors:
-            index += 1
-            if not _has_leaf(door, room.wall_height):
-                continue
-            head = min(door.top, room.wall_height) - DOOR_FRAME_LINING
-            size = (round(door.width, 3), round(door.sill, 3), round(head, 3))
+    for index, door in enumerate(InteriorDoors(room).doors):
+        if door.has_leaf:
+            size = (round(door.width + FRAME_LINING, 3), round(door.bottom, 3), round(door.top, 3))
             if size not in meshes:
                 leaf, handles = QuadBuilder(), QuadBuilder()
                 _add_leaf(leaf, handles, np.zeros(2), x_axis, y_axis, *size)
@@ -781,9 +755,8 @@ def _hinged_doors(ctx: moderngl.Context, room) -> List[_HingedDoor]:
                 meshes[size] = _upload_flat(
                     ctx, np.array(leaf.vertices + handles.vertices), np.array(faces), np.array(colors)
                 )
-            dx, dy = wall.direction
             hinged = _HingedDoor(
-                index, wall.point_at(door.start), wall.normal, offset, atan2(dy, dx),
+                index, door,
                 SceneObject("inner door {}".format(index), meshes[size], glm.mat4(1.0), material=material),
             )
             hinged.object.model = hinged.matrix(1.0)

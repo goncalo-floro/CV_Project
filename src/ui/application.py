@@ -10,7 +10,7 @@ on an off-screen surface that is laid over it (see ``ui.gl_view``).
 """
 
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Optional, Tuple, Union
 
 import moderngl
 import pygame
@@ -26,6 +26,7 @@ if __package__ and __package__.startswith("src."):
     from ..rendering.scene_lights import shadow_lights
     from ..room_input import RoomInputError, RoomPlan, load_dxf
     from ..scene.catalog import CatalogError, load_catalog
+    from ..scene.doors import InteriorDoor
     from ..scene.luminaires import PlacedLight, load_light_presets
     from ..scene.sun import SunSettings
 else:
@@ -35,6 +36,7 @@ else:
     from rendering.scene_lights import shadow_lights
     from room_input import RoomInputError, RoomPlan, load_dxf
     from scene.catalog import CatalogError, load_catalog
+    from scene.doors import InteriorDoor
     from scene.luminaires import PlacedLight, load_light_presets
     from scene.sun import SunSettings
 
@@ -160,20 +162,24 @@ def _set_fullscreen(window: MainWindow, on: bool) -> None:
         pygame.display.toggle_fullscreen()
 
 
-def _light_at(
+def _aimed_at(
     pos: Tuple[int, int],
     area: pygame.Rect,
     walker: FirstPersonCamera,
     editor: FurnitureEditor,
     pipeline: RenderPipeline,
-) -> Optional[PlacedLight]:
-    """First person: the light seen at the window pixel ``pos``, if any."""
-    if editor.layout is None or not editor.layout.lights or not area.collidepoint(pos):
+) -> Optional[Union[PlacedLight, InteriorDoor]]:
+    """First person: the light or the inner door seen at the window pixel
+    ``pos``, if any (both have ``toggle``)."""
+    if editor.layout is None or not area.collidepoint(pos):
+        return None
+    lights, doors = editor.layout.lights, editor.layout.doors.doors
+    if not lights and not doors:
         return None
     surface = pipeline.surface_at(
         (pos[0] - area.left) / area.width, (pos[1] - area.top) / area.height
     )
-    return walker.light_at(pos, area, editor.layout.lights, surface)
+    return walker.light_at(pos, area, lights, surface) or walker.door_at(pos, area, doors, surface)
 
 
 def _move_work_plane(pipeline: RenderPipeline, step: int) -> None:
@@ -409,17 +415,17 @@ def run() -> None:
                     editor.delete_selected()
 
                 # Mouse captured (first person), left click: switch the light
-                # in the centre of the view, if any.
+                # or open / close the door in the centre of the view, if any.
                 elif (
                     event.type == pygame.MOUSEBUTTONDOWN
                     and event.button == 1
                     and mouse_locked
                 ):
-                    light = _light_at(
+                    target = _aimed_at(
                         layout.room_area.center, layout.room_area, walker, editor, pipeline
                     )
-                    if light is not None:
-                        light.toggle()
+                    if target is not None:
+                        target.toggle()
 
                 # Otherwise its movement is read once per frame (see
                 # ``_mouse_look`` below) and its clicks do nothing (the hidden
@@ -454,7 +460,6 @@ def run() -> None:
                         rotate_hold = None
                         if first_person:
                             walker.enter(editor.layout)
-                            editor.layout.doors.reset(walker.player)
                         # The mouse is captured on entering first person
                         # and given back on leaving it.
                         mouse_locked = first_person
@@ -471,7 +476,7 @@ def run() -> None:
                         # change a setting; clicking the view captures the mouse.
                         setting_action = window.pipeline_panel.button_at(event.pos)
                         pass_index = window.pipeline_panel.pass_at(event.pos)
-                        light = _light_at(
+                        target = _aimed_at(
                             event.pos, layout.room_area, walker, editor, pipeline
                         )
                         if window.pipeline_panel.all_lights_button_at(event.pos):
@@ -480,8 +485,8 @@ def run() -> None:
                             setting_action()
                         elif pass_index is not None:
                             pipeline.toggle(pass_index)
-                        elif light is not None:
-                            light.toggle()  # pointed at with the free cursor
+                        elif target is not None:
+                            target.toggle()  # pointed at with the free cursor
                         elif layout.room_area.collidepoint(event.pos):
                             mouse_locked = True
                             _lock_mouse(True, layout.room_area.center)
@@ -658,10 +663,10 @@ def run() -> None:
                 if not isinstance(image, moderngl.Texture):
                     image = None
 
-            # First person: the light a click would switch now.
-            aimed_light = None
+            # First person: the light or door a click would switch now.
+            aimed = None
             if first_person and room is not None:
-                aimed_light = _light_at(
+                aimed = _aimed_at(
                     layout.room_area.center if mouse_locked else pygame.mouse.get_pos(),
                     layout.room_area,
                     walker,
@@ -717,7 +722,7 @@ def run() -> None:
                 lux,
                 sun,
                 daylight,
-                aimed_light,
+                aimed,
             )
             renderer.draw_overlay(screen)
             pygame.display.flip()  # show the finished frame

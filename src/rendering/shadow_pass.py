@@ -62,7 +62,8 @@ class ShadowMapPass(RenderPass):
         return self.system
 
     def scene_for(self, frame: Any) -> GpuScene:
-        """The GpuScene of ``frame.room``, with ``frame.furniture`` synced.
+        """The GpuScene of ``frame.room``, with ``frame.furniture`` and
+        ``frame.doors`` synced.
 
         A new room (another file opened) gets a new GpuScene, and every map
         is redrawn: the new scene's version starts again from 0."""
@@ -74,6 +75,7 @@ class ShadowMapPass(RenderPass):
             if self.system is not None:
                 self.system.invalidate()
         self.gpu_scene.sync_furniture(frame.furniture)
+        self.gpu_scene.sync_doors(getattr(frame, "doors", None))
         return self.gpu_scene
 
     def run(self, frame: Any, previous: Any) -> Any:

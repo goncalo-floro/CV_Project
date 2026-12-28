@@ -63,11 +63,14 @@ class Daylight:
         sun: The directional light, or ``None`` when it is below the horizon.
         indoor_lx: Average daylight inside, without the direct sun patches.
         sky_color: sRGB, what is seen through the openings.
+        sky_share: How much of the light on open ground comes from the sky,
+            0 to 1; the rest is the direct sun, which the house can block.
     """
 
     sun: Optional[SunLight]
     indoor_lx: float
     sky_color: Tuple[float, float, float]
+    sky_share: float = 1.0
 
     @property
     def exposure_scale(self) -> float:
@@ -139,4 +142,8 @@ def daylight_for(settings: Any, room: Any) -> Daylight:
     sky = tuple(
         float(np.interp(altitude, _SKY_ALTITUDES, _SKY_COLORS[:, channel])) for channel in range(3)
     )
-    return Daylight(sun, indoor_daylight_lx(room, direction, altitude), sky)
+    sky_share = 1.0
+    if sun is not None:
+        sky_lx = sky_illuminance_lx(altitude)
+        sky_share = sky_lx / (sky_lx + sun.illuminance_lx * direction[2])
+    return Daylight(sun, indoor_daylight_lx(room, direction, altitude), sky, sky_share)

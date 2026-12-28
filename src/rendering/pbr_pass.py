@@ -18,7 +18,7 @@ any object with the same textures (image-sized):
 
 Without them (no G-buffer yet) or without any luminaire or ``frame.daylight``,
 ``previous`` is handed on.
-Texture units: 0..3 G-buffer, 8..14 shadow maps.
+Texture units: 0..3 G-buffer, 8..10 shadow maps.
 """
 
 from typing import Any, List, Optional, Tuple

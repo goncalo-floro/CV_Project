@@ -4,12 +4,13 @@ depth texture (a 3x2 atlas), storing the distance to the light.
 Guide for this file: docs/sombras/04_etapa4.md.
 """
 
-from typing import Iterable, List, Tuple
+from typing import Iterable, List, Optional
 
 import glm
 import moderngl
 
 from ._resources import load_shader
+from .atlas import ShadowTile, depth_target
 from .caster_drawer import CasterDrawer
 from .casters import ShadowCaster
 from .lights import (
@@ -24,6 +25,15 @@ from .lights import (
 DEFAULT_FACE_SIZE = 512  # texels per face side -> atlas of 1536 x 1024
 
 
+def point_drawer(ctx: moderngl.Context) -> CasterDrawer:
+    """The depth program of the point maps, with its VertexArrays."""
+    program = ctx.program(
+        vertex_shader=load_shader("point_depth.vert"),
+        fragment_shader=load_shader("point_depth.frag"),
+    )
+    return CasterDrawer(ctx, program)
+
+
 class PointShadowMap:
     """Depth atlas + framebuffer for one point light.
 
@@ -36,32 +46,26 @@ class PointShadowMap:
     """
 
     def __init__(
-        self, ctx: moderngl.Context, face_size: int = DEFAULT_FACE_SIZE
+        self,
+        ctx: moderngl.Context,
+        face_size: int = DEFAULT_FACE_SIZE,
+        tile: Optional[ShadowTile] = None,
+        drawer: Optional[CasterDrawer] = None,
     ) -> None:
+        """``tile`` and ``drawer``: as in ``SpotShadowMap``."""
         self.ctx = ctx
         self.face_size = face_size
-        self.program = ctx.program(
-            vertex_shader=load_shader("point_depth.vert"),
-            fragment_shader=load_shader("point_depth.frag"),
-        )
-        self.depth_texture, self.framebuffer = self._create_framebuffer()
-        self.drawer = CasterDrawer(ctx, self.program)
+        self._owns_target, self._owns_drawer = tile is None, drawer is None
+        if tile is None:
+            tile = ShadowTile(*depth_target(ctx, (3 * face_size, 2 * face_size)), (0, 0))
+        self.depth_texture, self.framebuffer, self.origin = tile
+        self.drawer = point_drawer(ctx) if drawer is None else drawer
+        self.program = self.drawer.program
         self.face_view_projections: List[glm.mat4] = [glm.mat4(1.0)] * 6
         self.light_position = glm.vec3(0.0)
         self.far = 1.0
         self.texel_size = 0.0
         self.cull_front_faces = True
-
-    def _create_framebuffer(self) -> Tuple[moderngl.Texture, moderngl.Framebuffer]:
-        """One depth texture, 3 faces wide and 2 faces tall."""
-        size = (3 * self.face_size, 2 * self.face_size)
-        depth_texture = self.ctx.depth_texture(size)
-        depth_texture.compare_func = "<="
-        depth_texture.filter = (moderngl.LINEAR, moderngl.LINEAR)
-        depth_texture.repeat_x = False
-        depth_texture.repeat_y = False
-        framebuffer = self.ctx.framebuffer(depth_attachment=depth_texture)
-        return depth_texture, framebuffer
 
     def render(self, light: PointLight, casters: Iterable[ShadowCaster]) -> None:
         """Draw the distance to every caster, in all directions, into the atlas."""
@@ -77,20 +81,25 @@ class PointShadowMap:
         )
 
         self.framebuffer.use()
-        # Clear the whole atlas, not just the tile used last time.
-        self.framebuffer.viewport = (0, 0, *self.depth_texture.size)
-        self.framebuffer.clear(depth=1.0)
+        # Clear the six faces, not just the one drawn last.
+        left, bottom = self.origin
+        self.framebuffer.clear(
+            depth=1.0, viewport=(left, bottom, 3 * self.face_size, 2 * self.face_size)
+        )
         self.program['u_light_pos'].write(self.light_position)
         self.program['u_far'].value = self.far
 
         for face, matrix in enumerate(self.face_view_projections):
-            self.framebuffer.viewport = atlas_viewport(face, self.face_size)
+            x, y, width, height = atlas_viewport(face, self.face_size)
+            self.framebuffer.viewport = (left + x, bottom + y, width, height)
             self.program['u_light_vp'].write(matrix)
             self.drawer.draw(casters, self.cull_front_faces)
 
     def release(self) -> None:
         """Free the GPU objects (call when the light is removed)."""
-        self.drawer.release()
-        self.framebuffer.release()
-        self.depth_texture.release()
-        self.program.release()
+        if self._owns_drawer:
+            self.drawer.release()
+            self.program.release()
+        if self._owns_target:
+            self.framebuffer.release()
+            self.depth_texture.release()

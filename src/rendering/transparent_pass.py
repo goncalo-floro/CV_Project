@@ -19,7 +19,7 @@ and blended with the already tone-mapped image (display colours, not light),
 so bright highlights on glass are clipped. Blending in HDR before a final
 tone-mapping pass is the planned upgrade (.claude/blending-plan.md).
 
-Texture units: 0..3 material (``rendering.material``), 8..14 shadow maps.
+Texture units: 0..3 material (``rendering.material``), 8..10 shadow maps.
 """
 
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple

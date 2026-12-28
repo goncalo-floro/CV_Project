@@ -8,7 +8,9 @@ const float NORMAL_OFFSET_TEXELS = 1.5;
 const float SLOPE_BIAS_TEXELS = 1.0; 
 const int MAX_PCF_RADIUS = 3;  
 
-float spot_shadow_compare(sampler2DShadow shadow_map, mat4 light_vp,
+// tile: the part of the texture that holds this map, (x, y, width, height) in
+// 0..1. A map with a texture of its own uses vec4(0, 0, 1, 1).
+float spot_shadow_compare(sampler2DShadow shadow_map, vec4 tile, mat4 light_vp,
                           vec3 world_pos, int pcf_radius) {
     vec4 clip = light_vp * vec4(world_pos, 1.0);
     if (clip.w <= 0.0) {
@@ -24,13 +26,16 @@ float spot_shadow_compare(sampler2DShadow shadow_map, mat4 light_vp,
 
     int radius = clamp(pcf_radius, 0, MAX_PCF_RADIUS);
     vec2 texel_uv = 1.0 / vec2(textureSize(shadow_map, 0));
+    vec2 centre = tile.xy + coord.xy * tile.zw;
+    // Half a texel inside, so that the filter never reads the next tile.
+    vec2 low = tile.xy + 0.5 * texel_uv, high = tile.xy + tile.zw - 0.5 * texel_uv;
     float lit = 0.0;
     for (int y = -radius; y <= radius; ++y) {
         for (int x = -radius; x <= radius; ++x) {
             vec2 offset = vec2(float(x), float(y)) * texel_uv;
             // The GPU compares coord.z with the stored depths (2x2 texels,
             // bilinear) and returns how much of it is lit: 0..1.
-            lit += texture(shadow_map, vec3(coord.xy + offset, coord.z));
+            lit += texture(shadow_map, vec3(clamp(centre + offset, low, high), coord.z));
         }
     }
     float side = float(2 * radius + 1);
@@ -38,7 +43,7 @@ float spot_shadow_compare(sampler2DShadow shadow_map, mat4 light_vp,
 }
 
 
-float spot_shadow(sampler2DShadow shadow_map, mat4 light_vp, float texel_size,
+float spot_shadow(sampler2DShadow shadow_map, vec4 tile, mat4 light_vp, float texel_size,
                   vec3 world_pos, vec3 normal, vec3 to_light, int pcf_radius) {
     float distance_m = (light_vp * vec4(world_pos, 1.0)).w;
     float texel_m = texel_size * max(distance_m, 0.0);
@@ -49,7 +54,7 @@ float spot_shadow(sampler2DShadow shadow_map, mat4 light_vp, float texel_size,
     vec3 shifted = world_pos
                  + normal * (NORMAL_OFFSET_TEXELS * texel_m)
                  + to_light * (SLOPE_BIAS_TEXELS * kernel_texels * texel_m * (1.0 - cos_theta));
-    return spot_shadow_compare(shadow_map, light_vp, shifted, pcf_radius);
+    return spot_shadow_compare(shadow_map, tile, light_vp, shifted, pcf_radius);
 }
 
 // --- Point light: 3x2 atlas holding distance / far ---------------------------
@@ -67,8 +72,25 @@ int point_face(vec3 dir) {
     return dir.z >= 0.0 ? 4 : 5;
 }
 
-float point_shadow_compare(sampler2DShadow atlas, mat4 face_vp[6], vec3 light_pos,
-                           float far_m, vec3 world_pos, int pcf_radius) {
+// Where a direction falls on its face, 0..1. The same cameras as CUBE_FACES,
+// written out: their matrices would not fit in the uniforms of many lights.
+// half_tan: tan(fov / 2) of the face cameras.
+vec2 point_face_uv(int face, vec3 dir, float half_tan) {
+    vec3 a = abs(dir);
+    vec2 p;  // right, up; the axis points away from the light
+    if (face == 0) p = vec2(-dir.y, dir.z);
+    else if (face == 1) p = vec2(dir.y, dir.z);
+    else if (face == 2) p = vec2(dir.x, dir.z);
+    else if (face == 3) p = vec2(-dir.x, dir.z);
+    else if (face == 4) p = vec2(-dir.x, dir.y);
+    else p = vec2(dir.x, dir.y);
+    return p / (max(a.x, max(a.y, a.z)) * half_tan) * 0.5 + 0.5;
+}
+
+// origin: lower left texel of this light's 3x2 faces; face_size: in texels.
+float point_shadow_compare(sampler2DShadow atlas, vec2 origin, float face_size,
+                           float half_tan, vec3 light_pos, float far_m,
+                           vec3 world_pos, int pcf_radius) {
     vec3 from_light = world_pos - light_pos;
     float distance_m = length(from_light);
     if (distance_m >= far_m) {
@@ -76,10 +98,9 @@ float point_shadow_compare(sampler2DShadow atlas, mat4 face_vp[6], vec3 light_po
     }
 
     int face = point_face(from_light);
-    vec4 clip = face_vp[face] * vec4(world_pos, 1.0);
-    vec2 face_uv = clip.xy / clip.w * 0.5 + 0.5;                // inside the face
     vec2 tile = vec2(float(face % 3), float(face / 3));
-    vec2 atlas_uv = (tile + face_uv) / vec2(3.0, 2.0);          // inside the atlas
+    vec2 face_uv = point_face_uv(face, from_light, half_tan);
+    vec2 atlas_uv = (origin + (tile + face_uv) * face_size) / vec2(textureSize(atlas, 0));
 
     int radius = clamp(pcf_radius, 0, MAX_PCF_RADIUS);
     vec2 texel_uv = 1.0 / vec2(textureSize(atlas, 0));
@@ -95,8 +116,8 @@ float point_shadow_compare(sampler2DShadow atlas, mat4 face_vp[6], vec3 light_po
     return lit / (side * side);
 }
 
-float point_shadow(sampler2DShadow atlas, mat4 face_vp[6], vec3 light_pos,
-                   float far_m, float texel_size, vec3 world_pos, vec3 normal,
+float point_shadow(sampler2DShadow atlas, vec2 origin, float face_size,
+                   float half_tan, vec3 light_pos, float far_m, float texel_size, vec3 world_pos, vec3 normal,
                    int pcf_radius) {
     vec3 to_light = light_pos - world_pos;
     vec3 a = abs(to_light);
@@ -108,5 +129,6 @@ float point_shadow(sampler2DShadow atlas, mat4 face_vp[6], vec3 light_pos,
     vec3 shifted = world_pos
                  + normal * (NORMAL_OFFSET_TEXELS * texel_m)
                  + L * (SLOPE_BIAS_TEXELS * kernel_texels * texel_m * (1.0 - cos_theta));
-    return point_shadow_compare(atlas, face_vp, light_pos, far_m, shifted, pcf_radius);
+    return point_shadow_compare(atlas, origin, face_size, half_tan, light_pos, far_m,
+                                shifted, pcf_radius);
 }

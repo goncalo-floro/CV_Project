@@ -267,7 +267,7 @@ de modelo, a luz aparece no editor como um losango.
 Os spots mostram no chão o círculo da zona bem iluminada. Uma luz não pode ficar dentro
 de uma parede nem em cima de outra luz; o pé de um candeeiro de pé não pode tocar em
 portas, móveis ou na pessoa. Na primeira pessoa, cada luminária tem o seu shadow map
-(até 16 spots e 16 pontuais com sombra; o painel avisa quando uma luz fica sem); a imagem
+(até 4 spots e 2 pontuais com sombra; o painel avisa quando uma luz fica sem); a imagem
 iluminada vem com a fase PBR.
 Detalhes e fotometria: [docs/luminarias/README.md](docs/luminarias/README.md).
 
@@ -300,7 +300,7 @@ corre na vista em primeira pessoa). Detalhes:
 ## Sombras
 
 Módulo `src/rendering/shadows/`: shadow maps para spots (perspetiva) e luzes pontuais
-(6 faces, 3×2), com PCF. Não depende de pygame nem da UI: recebe um `moderngl.Context`.
+(atlas 3×2), com PCF. Não depende de pygame nem da UI: recebe um `moderngl.Context`.
 
 ### Na aplicação (pipeline da primeira pessoa)
 
@@ -358,9 +358,8 @@ float visibility = point_visibility(slot, world_pos, normal);   // luzes PointLi
 
 ### Regras
 
-- Até **16 spots** e **16 pontuais** com sombra; as restantes iluminam sem sombra, ou seja,
-  **atravessam paredes e portas**. Os mapas de cada tipo partilham uma textura (`atlas.py`).
-- Unidades de textura **8 a 10** ficam reservadas para os shadow maps.
+- Até **4 spots** e **2 pontuais** com sombra; as restantes iluminam sem sombra.
+- Unidades de textura **8 a 14** ficam reservadas para os shadow maps.
 - Mundo em metros, Z para cima; `normal` e `world_pos` em coordenadas do mundo.
 - Objetos próprios: basta cumprirem `shadows.ShadowCaster` (`positions`, `indices`,
   `model`). Se mudarem, o número passado em `casters_version` tem de mudar.

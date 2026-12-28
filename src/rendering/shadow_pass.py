@@ -27,11 +27,6 @@ from .pipeline import RenderPass
 from .shadows import ShadowSystem
 
 
-# In first person, while a door moves: lamps' maps redrawn per frame. The
-# others are a few frames behind, which cannot be seen.
-MAX_REDRAWS_PER_FRAME = 3
-
-
 class ShadowMapPass(RenderPass):
     """Keeps the shadow maps of the frame's lights up to date.
 
@@ -51,7 +46,6 @@ class ShadowMapPass(RenderPass):
         self.ctx = ctx
         self.system: Optional[ShadowSystem] = None
         self.gpu_scene: Optional[GpuScene] = None
-        self._walking = False  # the last frame was a first-person one
         if ctx is not None:
             self.system = ShadowSystem(ctx)
 
@@ -98,12 +92,7 @@ class ShadowMapPass(RenderPass):
         if casters is None:
             scene = self.scene_for(frame)
             casters, version = scene.shadow_casters(), scene.version
-        # Every map at once for the editor's lux map, which keeps its result,
-        # and for the first image after it (there, every door was open).
-        walking = getattr(frame, "doors", None) is not None
-        limit = MAX_REDRAWS_PER_FRAME if walking and self._walking else None
-        self._walking = walking
-        system.update(lights, casters, version, sun, limit)
+        system.update(lights, casters, version, sun)
         return previous  # side product only
 
     def release(self) -> None:

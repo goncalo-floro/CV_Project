@@ -15,7 +15,10 @@ shadows. What is drawn:
 * the furniture: its full-detail glTF meshes with their PBR materials and
   textures (``GpuScene.detailed_parts``); glass parts are left out. If a
   model's file cannot be read, its simplified catalogue mesh (flat colours)
-  is drawn instead, with :data:`FALLBACK_FURNITURE_MATERIAL`.
+  is drawn instead, with :data:`FALLBACK_FURNITURE_MATERIAL`;
+* the luminaires' models. The parts that shine (bulb, lamp shade) are written
+  as emissive (``material.a = 1``, see ``pbr_pass``) in the light's colour
+  while the light is on; switched off they are ordinary surfaces.
 """
 
 from typing import Any, Dict, Optional, Tuple
@@ -24,16 +27,24 @@ import moderngl
 import numpy as np
 
 from .gbuffer import GBuffer, load_shader
-from .gpu_scene import GpuMesh, GpuScene, column_major
+from .gpu_scene import GpuMesh, GpuScene, SceneObject, column_major
 from .material import Material
 from .pipeline import RenderPass
 from .shading_glsl import GLSL_SRGB
 from .shadow_pass import ShadowMapPass
 from .textures import TextureCache
 
+if __package__ and __package__.startswith("src."):
+    from ..scene.luminaires import light_color
+else:
+    from scene.luminaires import light_color
+
 # For furniture drawn with its simplified mesh (its glTF file could not be
 # read): not metal, somewhat matte; the colour is the mesh's face colours.
 FALLBACK_FURNITURE_MATERIAL = Material(metallic=0.0, roughness=0.6, name="furniture")
+GLOW_WHITENESS = 0.7  # a lit lamp looks whiter than the light it gives
+GLOW_BOOST = 1.35  # so that a lamp shade is not darker than a well-lit wall
+NO_GLOW = (0.0, 0.0, 0.0)
 
 
 class _Area:
@@ -107,6 +118,9 @@ class GBufferPass(RenderPass):
 
         self.view_proj = projection @ frame.camera.view_matrix()
         self.program["u_view_proj"].write(column_major(self.view_proj))
+        eye = self.program.get("u_eye", None)
+        if eye is not None:
+            eye.value = tuple(float(v) for v in frame.camera.eye)
         # Room: closed solids, so the faces turned away can be skipped.
         for obj in scene.room_objects:
             # Translucent ones (window glass) cannot go into a G-buffer.
@@ -129,6 +143,11 @@ class GBufferPass(RenderPass):
                     obj.model, mesh, mesh.indices, material,
                     cull=not material.double_sided,
                 )
+        for obj in scene.luminaire_objects:
+            self._draw(
+                obj.model, obj.mesh, obj.mesh.indices, obj.material,
+                cull=not obj.material.double_sided, glow=glow_color(obj),
+            )
 
         ctx.disable(moderngl.CULL_FACE)
         # Wait for the GPU, so the time the pipeline measures is the real
@@ -169,9 +188,10 @@ class GBufferPass(RenderPass):
         indices: Optional[moderngl.Buffer],
         material: Material,
         cull: bool,
+        glow: Tuple[float, float, float] = NO_GLOW,
     ) -> None:
         """Draw ``mesh`` (its ``indices`` triangles) placed by ``model_matrix``
-        (a ``glm.mat4``) with ``material``."""
+        (a ``glm.mat4``) with ``material``; ``glow``: see :func:`glow_color`."""
         if indices is None:
             return
         if cull:
@@ -179,6 +199,7 @@ class GBufferPass(RenderPass):
         else:  # open meshes and double-sided materials: both faces count
             self.ctx.disable(moderngl.CULL_FACE)
         self.program["u_model"].write(model_matrix)
+        self.program["u_glow"].value = glow
         material.bind(self.program, self.textures)
         self._vao(mesh, indices).render(moderngl.TRIANGLES)
 
@@ -199,6 +220,17 @@ class GBufferPass(RenderPass):
         for vao in self._vaos.values():
             vao.release()
         self._vaos.clear()
+
+
+def glow_color(obj: SceneObject) -> Tuple[float, float, float]:
+    """Linear colour a part of a lamp shines with: the light's, closer to
+    white. Black if it does not shine or the light is off."""
+    if obj.glow <= 0.0 or not obj.source.on:
+        return NO_GLOW
+    return tuple(
+        (c + (1.0 - c) * GLOW_WHITENESS) * obj.glow * GLOW_BOOST
+        for c in light_color(obj.source.kelvin)
+    )
 
 
 def mesh_vertex_array(

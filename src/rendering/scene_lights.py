@@ -47,6 +47,7 @@ def shadow_light(light: Any, range_m: float = LIGHT_RANGE_M) -> Union[SpotLight,
             flux_lm=light.flux_lm,
             kelvin=light.kelvin,
             range_m=range_m,
+            source=light,
         )
     dome = light.mount == "ceiling"
     if dome:
@@ -57,6 +58,7 @@ def shadow_light(light: Any, range_m: float = LIGHT_RANGE_M) -> Union[SpotLight,
         kelvin=light.kelvin,
         range_m=range_m,
         dome=dome,
+        source=light,
     )
 
 

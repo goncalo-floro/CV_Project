@@ -11,9 +11,8 @@ that one file fits any lamp height:
 Ceiling lights only have a ``head``; the ceiling is ``CEILING_GAP`` above
 its origin. Materials with an emissive factor glow in the light's colour.
 
-The models are only looked at: they are never shadow casters, so a lamp
-does not block its own light, and shadows and lux are the same with or
-without them.
+The renderer treats them like any other object (``rendering.gpu_scene``):
+they cast shadows, except from their own light, which is inside the shade.
 """
 
 from __future__ import annotations

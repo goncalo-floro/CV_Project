@@ -1,4 +1,4 @@
-"""The scene on the GPU: room and furniture as buffers + model matrices.
+"""The scene on the GPU: room, furniture and lamps as buffers + model matrices.
 
 This is the bridge between the CPU-side scene (``room_input.RoomPlan`` and
 ``scene.furniture.FurnitureLayout``) and anything that draws with OpenGL:
@@ -27,13 +27,16 @@ Design (see docs/sombras/integracao.md):
     it is not drawn into the G-buffer but by a forward pass, blended;
   - furniture's full-detail glTF meshes are split into opaque parts
     (:meth:`GpuScene.detailed_parts`, for the G-buffer) and translucent
-    ones (:meth:`GpuScene.transparent_parts`, for the forward pass).
+    ones (:meth:`GpuScene.transparent_parts`, for the forward pass);
+  - the luminaires' 3D models (``scene.luminaire_models``) are objects like
+    the others, one per part. They also know which light they belong to
+    (:attr:`SceneObject.source`), so that a lamp does not block its own.
 
 World convention: metres, Z up, floor at z = 0.
 """
 
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import glm
 import moderngl
@@ -45,9 +48,11 @@ from .polygon import triangulate
 if __package__ and __package__.startswith("src."):
     from ..scene.catalog import load_detailed_parts
     from ..scene.doors import FRAME_LINING, FRAME_RELIEF, InteriorDoor, InteriorDoors, has_leaf
+    from ..scene.luminaire_models import group_matrices, luminaire_parts
 else:
     from scene.catalog import load_detailed_parts
     from scene.doors import FRAME_LINING, FRAME_RELIEF, InteriorDoor, InteriorDoors, has_leaf
+    from scene.luminaire_models import group_matrices, luminaire_parts
 
 Vec3 = Tuple[float, float, float]
 
@@ -138,6 +143,16 @@ _Parts = List[Tuple[GpuMesh, Material]]
 
 
 @dataclass(eq=False)
+class _LampPart:
+    """One part of a luminaire's model, shared by every copy of the lamp."""
+
+    group: str  # scene.luminaire_models: base, pole or head
+    mesh: GpuMesh
+    material: Material
+    glow: float
+
+
+@dataclass(eq=False)
 class SceneObject:
     """One thing in the room: a shared mesh placed with a model matrix.
 
@@ -161,6 +176,11 @@ class SceneObject:
     # False: opaque, but left out of the shadow maps (the ground outside,
     # which has nothing below it to shade).
     blocks_light: bool = True
+    # Luminaires only: the light (scene.luminaires.PlacedLight) this is part
+    # of, which it never blocks (the bulb is inside the shade), and how much
+    # the part shines while that light is on (0..1).
+    source: Optional[Any] = None
+    glow: float = 0.0
 
     @property
     def positions(self) -> moderngl.Buffer:
@@ -182,12 +202,13 @@ class SceneObject:
 
 
 class GpuScene:
-    """Room + furniture uploaded to the GPU, kept in sync with the layout.
+    """Room, furniture and lamps on the GPU, kept in sync with the layout.
 
     Usage::
 
         gpu = GpuScene(ctx, room)
         gpu.sync_furniture(layout.items)   # after any add / move / remove
+        gpu.sync_luminaires(layout.lights)
         casters = gpu.shadow_casters()     # for the shadow maps
 
     ``version`` grows by one every time something that casts shadows
@@ -216,11 +237,14 @@ class GpuScene:
         # use the simple mesh).
         self._detailed: Dict[str, Optional[Tuple[_Parts, _Parts]]] = {}
         self._furniture_state: Tuple = ()
+        self.luminaire_objects: List[SceneObject] = []
+        self._lamp_parts: Dict[str, List[_LampPart]] = {}  # model file -> parts
+        self._luminaire_state: Tuple = ()
         self.version = 0
 
     @property
     def objects(self) -> List[SceneObject]:
-        return self.room_objects + self.furniture_objects
+        return self.room_objects + self.furniture_objects + self.luminaire_objects
 
     def sync_furniture(self, items: Sequence) -> None:
         """Mirror ``FurnitureLayout.items`` (``PlacedFurniture`` objects).
@@ -241,6 +265,32 @@ class GpuScene:
                 catalog_model=item.model,
             )
             for item in items
+        ]
+        self.version += 1
+
+    def sync_luminaires(self, lights: Sequence) -> None:
+        """Mirror the 3D models of ``FurnitureLayout.lights`` (``PlacedLight``
+        objects, on or off). ``version`` changes only if a lamp moved,
+        appeared or disappeared, not when one is switched or dimmed."""
+        placed = [(light, group_matrices(light)) for light in lights if light.preset.model]
+        state = tuple(
+            (id(light), light.preset.model) + tuple(m.tobytes() for m in matrices.values())
+            for light, matrices in placed
+        )
+        if state == self._luminaire_state:
+            return
+        self._luminaire_state = state
+        self.luminaire_objects = [
+            SceneObject(
+                name=light.preset.name,
+                mesh=part.mesh,
+                model=glm.mat4(*matrices[part.group].T.ravel().tolist()),
+                material=part.material,
+                source=light,
+                glow=part.glow,
+            )
+            for light, matrices in placed
+            for part in self._lamp_parts_for(light.preset.model)
         ]
         self.version += 1
 
@@ -315,6 +365,28 @@ class GpuScene:
                 for mesh, _ in parts:
                     mesh.release()
         self._detailed.clear()
+        for parts in self._lamp_parts.values():
+            for part in parts:
+                part.mesh.release()
+        self._lamp_parts.clear()
+
+    def _lamp_parts_for(self, file: str) -> List[_LampPart]:
+        """The parts of a luminaire's model, uploaded on first use (none if
+        the file cannot be read)."""
+        if file not in self._lamp_parts:
+            self._lamp_parts[file] = [
+                _LampPart(
+                    part.group,
+                    _upload_indexed(
+                        self.ctx, part.mesh.positions, part.mesh.normals,
+                        part.mesh.faces, part.mesh.uvs, casts_shadow=True,
+                    ),
+                    Material.from_trimesh(part.mesh.material),
+                    part.glow,
+                )
+                for part in luminaire_parts(file) or ()
+            ]
+        return self._lamp_parts[file]
 
     def _mesh_for(self, model) -> GpuMesh:
         mesh = self._model_meshes.get(model.id)
@@ -397,20 +469,23 @@ def _upload_indexed(
     indices: np.ndarray,
     uvs: Optional[np.ndarray] = None,
     color: Vec3 = (1.0, 1.0, 1.0),
+    casts_shadow: bool = False,
 ) -> GpuMesh:
-    """Upload a smooth, indexed mesh (the detailed glTF furniture).
+    """Upload a smooth, indexed mesh (detailed glTF furniture, luminaires).
 
     Unlike :func:`_upload_flat`, vertices are shared between triangles and
     keep their own normals and texture coordinates. Every vertex gets the
     same linear ``color`` (white by default: the colour then comes from
     the material), so these meshes have the same attributes as the room's.
-    They are not shadow casters (``shadow_indices`` is ``None``).
+    Furniture casts shadows with its simplified mesh, so these only do it
+    (have ``shadow_indices``) with ``casts_shadow``.
 
     Args:
         positions: ``(N, 3)`` vertex positions (local space, metres).
         normals: ``(N, 3)`` vertex normals (normalised here).
         indices: ``(M, 3)`` vertex indices of each triangle.
         uvs: ``(N, 2)`` texture coordinates, or ``None`` for none.
+        casts_shadow: Whether every triangle also blocks light.
     """
     positions = np.asarray(positions, dtype=np.float64).reshape(-1, 3)
     count = len(positions)
@@ -430,8 +505,8 @@ def _upload_indexed(
         colors=ctx.buffer(colors.astype("f4").tobytes()),
         indices=ctx.buffer(faces.astype("u4").tobytes()),
         index_count=faces.size,
-        shadow_indices=None,
-        closed=is_closed(faces),
+        shadow_indices=ctx.buffer(faces.astype("u4").tobytes()) if casts_shadow else None,
+        closed=is_closed(_weld(positions, faces)),
         uvs=(
             ctx.buffer(np.asarray(uvs, dtype="f4").reshape(-1, 2).tobytes())
             if uvs is not None
@@ -448,6 +523,13 @@ def _box_center(positions: np.ndarray) -> Vec3:
         return (0.0, 0.0, 0.0)
     low, high = positions.min(axis=0), positions.max(axis=0)
     return tuple(float(v) for v in (low + high) / 2.0)
+
+
+def _weld(positions: np.ndarray, faces: np.ndarray) -> np.ndarray:
+    """``faces`` with vertices at the same place merged: smooth meshes repeat
+    a vertex along hard edges, which is not a hole."""
+    _, index = np.unique(np.round(positions, 6), axis=0, return_inverse=True)
+    return index.reshape(-1)[faces]
 
 
 def is_closed(faces: np.ndarray) -> bool:

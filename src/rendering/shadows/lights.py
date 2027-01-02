@@ -9,7 +9,7 @@ Guide for this file: docs/sombras/01_etapa1.md
 
 from dataclasses import dataclass
 from math import atan
-from typing import List, Tuple
+from typing import Any, List, Optional, Tuple
 
 import glm
 
@@ -38,6 +38,8 @@ class SpotLight:
         flux_lm: Luminous flux in lumens (used by shading / lux, not shadows).
         kelvin: Colour temperature (used by shading, not shadows).
         range_m: How far the shadow camera sees (its far plane), in metres.
+        source: The lamp it comes from: casters with the same ``source`` do
+            not block it (see casters.py). None: everything does.
     """
 
     position: glm.vec3
@@ -47,6 +49,7 @@ class SpotLight:
     flux_lm: float = 800.0
     kelvin: float = 3000.0
     range_m: float = 10.0
+    source: Optional[Any] = None
 
     def __post_init__(self) -> None:
         """Reject lights that cannot produce a valid shadow camera."""
@@ -117,6 +120,7 @@ class PointLight:
         range_m: How far the shadow cameras see, in metres.
         dome: Ceiling light: shines mostly downwards and a little onto the
             ceiling around it (shading / lux only).
+        source: As in :class:`SpotLight`.
     """
 
     position: glm.vec3
@@ -124,6 +128,7 @@ class PointLight:
     kelvin: float = 3000.0
     range_m: float = 10.0
     dome: bool = False
+    source: Optional[Any] = None
 
     def __post_init__(self) -> None:
         if self.range_m <= SHADOW_NEAR_M:

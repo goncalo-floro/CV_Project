@@ -7,7 +7,6 @@ The plan (see the project presentation) is a deferred renderer:
 2. :class:`GBufferPass`: render the scene once from the camera, storing per
    pixel its position, normal and PBR material (base colour, metallic,
    roughness) instead of a final colour.
-   :class:`LuminairePass` then adds the luminaires' 3D models to it.
 3. :class:`PBRShadingPass`: light every pixel of the G-buffer with every
    lamp (lumens, Kelvin), with the glTF metallic-roughness model and the
    shadow maps.
@@ -73,7 +72,7 @@ class Frame:
     context: Optional[moderngl.Context] = None
     lights: Sequence[Any] = ()  # only the ones that are on
     # Every light as placed (scene.luminaires.PlacedLight), on or off, to
-    # draw their 3D models.
+    # draw their 3D models and the shadows these cast.
     luminaires: Sequence[Any] = ()
     # Sun and sky (``rendering.daylight.Daylight``); ``None``: lamps only.
     daylight: Optional[Any] = None
@@ -129,7 +128,6 @@ def _default_passes() -> List[RenderPass]:
     """The pipeline's passes, in order. Imported here, not at the top,
     because those modules import :class:`RenderPass` from this one."""
     from .gbuffer_pass import GBufferPass
-    from .luminaire_pass import LuminairePass
     from .pbr_pass import PBRShadingPass
     from .shadow_pass import ShadowMapPass
     from .transparent_pass import TransparentPass
@@ -140,7 +138,7 @@ def _default_passes() -> List[RenderPass]:
     # PBR pass's image.
     gbuffer = GBufferPass(shadows)
     pbr = PBRShadingPass(shadows)
-    return [shadows, gbuffer, LuminairePass(gbuffer), pbr, TransparentPass(shadows, gbuffer, pbr)]
+    return [shadows, gbuffer, pbr, TransparentPass(shadows, gbuffer, pbr)]
 
 
 @dataclass

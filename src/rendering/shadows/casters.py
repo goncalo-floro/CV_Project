@@ -26,11 +26,14 @@ class ShadowCaster(Protocol):
             the positions are already a plain list of triangles.
         model: Local -> world matrix (world: metres, Z up).
 
-    Optional attribute (read with ``getattr``, so it is not required):
+    Optional attributes (read with ``getattr``, so they are not required):
         cull_front_faces: ``False`` for meshes that are not closed solids
             (single panels, the simplified catalogue furniture): culling
             their front faces would delete parts of them from the shadow
             map, so they are drawn from both sides. Default ``True``.
+        source: The lamp this is part of. It blocks every light except the
+            one with the same ``source``: the bulb is a point inside the
+            shade, which would otherwise hide it. Default ``None``.
 
     Objects that let light through (glass) are simply not given to the
     shadow map, or give only their opaque triangles in ``indices``

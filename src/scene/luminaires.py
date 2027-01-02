@@ -2,7 +2,7 @@
 
 A light is a point with photometric data: luminous flux in lumens, colour
 temperature in Kelvin and, for spots, the cone angles. Its 3D model
-(``scene.luminaire_models``) is only looked at and never blocks light.
+(``scene.luminaire_models``) blocks the other lights, never its own.
 It can be placed in three ways (its *mount*):
 
 * ``ceiling``: just under the ceiling, wherever the furniture is;

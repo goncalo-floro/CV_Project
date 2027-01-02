@@ -62,7 +62,6 @@ CV_Project/
 │   │   ├── material.py         # Material PBR (glTF metallic-roughness)
 │   │   ├── textures.py         # Texturas dos modelos na GPU (com cache)
 │   │   ├── photometry.py       # lm -> candela e lux de cada luz (partilhado)
-│   │   ├── luminaire_pass.py   # Modelos das luminárias no G-buffer
 │   │   ├── luminaire_casters.py# Sombra das luminárias ao sol
 │   │   ├── lux_map.py          # Fase "Lux map": iluminância no plano de trabalho
 │   │   ├── indirect_light.py   # Estimativa da luz refletida (lux)
@@ -213,7 +212,7 @@ acompanha a hora, a casa faz-lhe sombra e à noite recebe a luz das lâmpadas qu
 janelas. É só imagem: não faz sombra nem conta para o mapa de lux.
 
 Em cada frame corre a pipeline de [src/rendering/pipeline.py](src/rendering/pipeline.py)
-(Shadow maps → G-buffer → Luminárias → PBR shading → Blending). O mapa de lux não faz
+(Shadow maps → G-buffer → PBR shading → Blending). O mapa de lux não faz
 parte desta pipeline: só serve no editor. Com a fase PBR desligada, a imagem da vista é
 uma das texturas do G-buffer (ver [G-buffer](#g-buffer)), escolhida com `G`. A janela é uma janela OpenGL e cada fase recebe o contexto ModernGL
 em `Frame.context`; quando a pipeline devolve uma `moderngl.Texture`, é essa imagem
@@ -250,10 +249,10 @@ Cada uma tem um modelo 3D simples, feito no Blender para o projeto
 (`models/luminaires/`: o `.blend` e o `.glb` exportado, que é o que o programa lê). O
 modelo tem até três grupos: `head` (a origem é o ponto da luz), `base` (assenta no chão ou
 no móvel) e `pole` (de z = 0 a 1, esticado até à altura da luz). Os materiais emissivos
-brilham na cor da luz. Os modelos **não tapam a luz das lâmpadas** (um candeeiro
-taparia a sua própria luz), por isso essas sombras e o mapa de lux são iguais com e sem
-eles. Só fazem sombra ao **sol**, ligados ou desligados. Sem ficheiro
-de modelo, a luz aparece no editor como um losango.
+brilham na cor da luz. Os modelos passam pela pipeline como os outros objetos: entram no
+`GpuScene`, são desenhados no G-buffer e **fazem sombra** ao sol e às outras lâmpadas,
+ligados ou desligados, também no mapa de lux. Um candeeiro só não tapa a **sua própria
+luz**, que é um ponto dentro do abajur. Sem ficheiro de modelo, a luz aparece no editor como um losango.
 
 | Ação | Como |
 |------|------|
@@ -336,6 +335,7 @@ lights = [
 
 # em cada frame (só redesenha o que mudou)
 gpu_scene.sync_furniture(layout.items)
+gpu_scene.sync_luminaires(layout.lights)
 system.update(lights, gpu_scene.shadow_casters(), gpu_scene.version)
 
 # antes de desenhar com o shader de iluminação

@@ -219,7 +219,7 @@ class ShadowSystem:
             if casters_version is not None:
                 key = (shadow_key(light), casters_version)
             if key is None or key != slot.key:
-                slot.shadow_map.render(light, casters)
+                slot.shadow_map.render(light, _casters_for(light, casters))
                 slot.key = key
                 rendered += 1
             slot.light = light
@@ -234,6 +234,14 @@ class ShadowSystem:
             else:
                 self._empty.use(location=unit)
         return units
+
+
+def _casters_for(light: Any, casters: List[ShadowCaster]) -> List[ShadowCaster]:
+    """``casters`` without the lamp the light is in."""
+    source = getattr(light, "source", None)
+    if source is None:
+        return casters
+    return [caster for caster in casters if getattr(caster, "source", None) is not source]
 
 
 # The GLSL compiler deletes uniforms the shader does not use, so every setter
